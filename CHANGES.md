@@ -29,7 +29,11 @@ Zeilenzahl vor dem `rename` (H1); mark-read/archive ohne `for_instance` schreibt
 sondern in das unerreichbare Postfach `(legacy)`, und der 403-Body nennt kein fremdes Postfach mehr
 (H3); `for_instance` wird strikt typgeprüft (400 statt 500), gerettete Post wird nicht im selben
 Wartungslauf archiviert, und `.`/`..`/`haus` sind als Postfachnamen abgewiesen.
-Tests: 2253 grün (15 neue Regressionstests in `adr005a-cr375-nacharbeit.test.ts`).
+**Runde 2** (CHANGES REQUESTED, HIGH 1 / MEDIUM 3 / LOW 2) traf die H2-Behebung selbst: ein vorhandenes
+Elternverzeichnis belegt keinen eingehängten Mount. Jetzt muss das Ziel selbst existieren, unter einer
+NAS-Wurzel zusätzlich deren Sentinel; die `NOT IN`-Liste ist durch die additive Spalte `moved_to_house_at`
+ersetzt; `resolveMailbox`, das Zod-Schema und `AgentInbox.store()` nutzen dieselbe Namensprüfung.
+Tests: 2258 grün (20 Regressionstests in `adr005a-cr375-nacharbeit.test.ts`).
 **Kein** Rollout, **kein** Daemon-Neustart.
 Details: `docs/architecture/ADR-005a-postfaecher-je-agent-feste-namen.md`, `changes/2026-12-14_adr005a-postfaecher.md`.
 **Compliance** (nachgetragen 2026-12-14 19:06): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️ (`pal:consensus`

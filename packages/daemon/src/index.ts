@@ -1275,10 +1275,15 @@ async function main(): Promise<void> {
     };
     // Erster Lauf erst nach 10 min: laufende Agenten haben sich dann nach einem Neustart
     // wieder gemeldet und werden nicht versehentlich als verwaist behandelt.
-    inboxCleanupFirst = setTimeout(tick, 10 * 60_000);
+    // CR #375 Runde 2: Das Intervall startet ERST nach der Schonfrist. Vorher lief
+    // `setInterval` parallel und feuerte bei `cleanup_interval_minutes < 10` schon
+    // vor Ablauf der 10 Minuten.
+    inboxCleanupFirst = setTimeout(() => {
+      tick();
+      inboxCleanupTimer = setInterval(tick, config.inbox.cleanup_interval_minutes * 60_000);
+      inboxCleanupTimer.unref();
+    }, 10 * 60_000);
     inboxCleanupFirst.unref();
-    inboxCleanupTimer = setInterval(tick, config.inbox.cleanup_interval_minutes * 60_000);
-    inboxCleanupTimer.unref();
   }
 
   // 8c3. Agent-to-Agent Messaging API

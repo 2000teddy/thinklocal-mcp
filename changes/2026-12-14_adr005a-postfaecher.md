@@ -87,3 +87,26 @@ ohne Postfach — seit H3 ist das kein globaler Schreibvorgang mehr, der Zustand
 
 **Runde 2 steht aus** — läuft über denselben Weg, sobald CI zum neuen Kopf grün ist. Kein Merge: das ist
 Christians Gate (CONTRIBUTING.md Regel 4).
+
+## CR-Nacharbeit (Runde 2, 2026-12-14 19:50 MEZ)
+
+Zweiter Lauf über den neuen Kopf, gleicher Weg (`agy --sandbox`, Gemini 4 Neon, zwei inline-Läufe).
+**Runde 2: CHANGES REQUESTED — HIGH 1 / MEDIUM 3 / LOW 2 / NIT 0.** Die Nachprüfung bestätigte H1, H3 und
+M1 als behoben; H2, M2 und M3 nur als *teilweise* behoben. Der HIGH trifft meine eigene Behebung:
+
+| Befund Runde 2 | Behebung |
+|---|---|
+| **H2 unvollständig** — `exists(dirname(export_dir))` half nicht: bei `/mnt/AI/archiv` ist `/mnt/AI` der leere Mountpoint und existiert auch ohne eingehängtes NAS; bei relativem Pfad ist `dirname` gleich `.` und damit immer da | Das Ziel muss **selbst** existieren, und liegt es unter einer bekannten NAS-Wurzel, zusätzlich deren Sentinel `CLAUDE.md`. Der Rückfall aufs Elternverzeichnis ist ersatzlos weg |
+| **M2 unvollständig** — die `rescued`-Liste schützte nur den laufenden Aufruf, und `NOT IN (?, …)` wächst gegen SQLites Parametergrenze | Neue additive Spalte `moved_to_house_at`; Schritt 3 rechnet über `COALESCE(moved_to_house_at, received_at)`. Gerettete Post bekommt damit die volle `house_archive_days`-Frist, und die `NOT IN`-Liste entfällt |
+| **M3 unvollständig** — `resolveMailbox` (`agent-heartbeat.ts:82`) nutzte weiter die alte Regex: `TLMCP_AGENT_NAME=haus` wurde akzeptiert und danach von jedem Inbox-Werkzeug mit 400 abgewiesen | `isValidMailboxName` auch dort; ungültiger Name ⇒ flüchtiges Postfach statt Sackgasse |
+| **M neu** — eine Zieladresse `…/instance/haus` (oder `..`) umging die Validierung und landete als unerreichbare Zeile in der DB (weder über `for_instance=haus` lesbar noch ohne `for_instance` quittierbar) | `AgentInbox.store()` prüft die Instanzkomponente; ungültige Namen gehen in den Hausbriefkasten, wo sie jedes Postfach sieht |
+| **LOW** — `setInterval` lief parallel zur 10-Minuten-Anlaufpause und feuerte bei `cleanup_interval_minutes < 10` zu früh | Intervall startet erst im Callback der Schonfrist |
+| **LOW** — das Zod-Schema für `to_agent` in `mcp-stdio.ts` erlaubte noch `haus`/Punktnamen | `.refine(isValidMailboxName, …)` |
+
+**Suite:** 157 Dateien / 2258 Tests grün, `tsc --noEmit` sauber, eslint auf den geänderten Dateien ohne
+neuen Fehler (der eine Fehler in `index.ts:297` ist vorbestehend, nur die Zeilennummer verschob sich).
+Die Regressionsdatei wuchs auf 20 Tests; zwei Erwartungen mussten dem schärferen Vertrag folgen und sind
+hier offengelegt: ein vorhandenes Elternverzeichnis zählt nicht mehr, und der zweite Wartungslauf
+archiviert gerettete Post nicht mehr (erst 91 Tage nach der Rettung).
+
+**Runde 3 steht aus.** Kein Merge — Christians Gate.

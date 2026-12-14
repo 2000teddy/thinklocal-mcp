@@ -22,6 +22,7 @@ import { AgentInbox } from './agent-inbox.js';
 import { registerInboxApi } from './inbox-api.js';
 import { resolveExportDir, makeFileExporter, safeHostSegment } from './inbox-cleanup.js';
 import { isValidMailboxName } from './spiffe-uri.js';
+import { resolveMailbox } from './agent-heartbeat.js';
 
 const DAY = 24 * 3_600_000;
 const NODE = 'spiffe://thinklocal/host/218737f01e9140b2/agent/claude-code';
@@ -35,13 +36,25 @@ describe('CR #375 / H2 — konfiguriertes Exportziel muss erreichbar sein', () =
     expect(resolveExportDir({ export_dir: '/mnt/AI/archiv' }, 'm6', () => false, {})).toBeNull();
   });
 
-  it('vorhandenes Ziel oder vorhandenes Elternverzeichnis zählt', () => {
-    expect(resolveExportDir({ export_dir: '/mnt/AI/archiv' }, 'm6', (p) => p === '/mnt/AI/archiv', {})).toBe(
-      '/mnt/AI/archiv',
-    );
-    expect(resolveExportDir({ export_dir: '/mnt/AI/archiv' }, 'm6', (p) => p === '/mnt/AI', {})).toBe(
-      '/mnt/AI/archiv',
-    );
+  it('Runde 2: ein vorhandenes ELTERNverzeichnis genügt nicht mehr', () => {
+    // `/mnt/AI` existiert als leerer Mountpoint auch ohne eingehängtes NAS — die erste
+    // Fassung liess das durchgehen und schrieb dann lokal.
+    expect(resolveExportDir({ export_dir: '/mnt/AI/archiv' }, 'm6', (p) => p === '/mnt/AI', {})).toBeNull();
+    // Relativer Pfad: `dirname` wäre '.', also immer vorhanden.
+    expect(resolveExportDir({ export_dir: 'archiv' }, 'm6', (p) => p === '.', {})).toBeNull();
+  });
+
+  it('Runde 2: unter einer NAS-Wurzel zählt nur der Sentinel CLAUDE.md', () => {
+    // Zielordner da, Freigabe aber nicht eingehängt → kein Export.
+    expect(resolveExportDir({ export_dir: '/mnt/AI/archiv' }, 'm6', (p) => p === '/mnt/AI/archiv', {})).toBeNull();
+    // Zielordner da UND Sentinel da → Export.
+    expect(
+      resolveExportDir({ export_dir: '/mnt/AI/archiv' }, 'm6', (p) => p === '/mnt/AI/archiv' || p === '/mnt/AI/CLAUDE.md', {}),
+    ).toBe('/mnt/AI/archiv');
+  });
+
+  it('ein Ziel ausserhalb der NAS-Wurzeln gilt, sobald es existiert', () => {
+    expect(resolveExportDir({ export_dir: '/srv/archiv' }, 'm6', (p) => p === '/srv/archiv', {})).toBe('/srv/archiv');
   });
 
   it('Hostname mit Punktnamen wird nicht zum Pfadausbruch', () => {
@@ -246,17 +259,54 @@ describe('CR #375 — gerettete Post überlebt den Lauf, in dem sie gerettet wur
     expect(row?.archived).toBe(0);
     expect(inbox.list({ forInstance: 'codex' }).map((m) => m.message_id)).toEqual(['alt']);
 
-    // Erst der NÄCHSTE Lauf archiviert sie.
+    // Runde 2: auch der nächste Lauf archiviert sie nicht — die Frist läuft ab der
+    // Rettung (`moved_to_house_at`), nicht ab dem alten `received_at`.
     const second = inbox.maintenance({
       apply: true,
-      now,
+      now: now + DAY,
       ephemeralGraceMs: DAY,
       readArchiveMs: 30 * DAY,
       houseArchiveMs: 90 * DAY,
       exportAfterMs: 0,
     });
-    expect(second.steps.filter((s) => s.step === 'archive_house')).toHaveLength(1);
+    expect(second.steps.filter((s) => s.step === 'archive_house')).toEqual([]);
+    expect(inbox.findByMessageId('alt')?.archived).toBe(0);
+
+    // Erst 91 Tage NACH der Rettung wird archiviert.
+    const third = inbox.maintenance({
+      apply: true,
+      now: now + 91 * DAY,
+      ephemeralGraceMs: DAY,
+      readArchiveMs: 30 * DAY,
+      houseArchiveMs: 90 * DAY,
+      exportAfterMs: 0,
+    });
+    expect(third.steps.filter((s) => s.step === 'archive_house')).toHaveLength(1);
     expect(inbox.findByMessageId('alt')?.archived).toBe(1);
+  });
+
+  it('Hausbriefkasten-Post ohne Rettung behält die Frist ab Eingang', () => {
+    inbox.store('spiffe://thinklocal/node/peer', {
+      message_id: 'haus-alt',
+      to: addr(null),
+      body: 'x',
+      sent_at: new Date().toISOString(),
+    });
+    const now = Date.now();
+    const raw = inbox as unknown as { db: { prepare: (q: string) => { run: (...a: unknown[]) => void } } };
+    raw.db
+      .prepare(`UPDATE messages SET received_at = ? WHERE message_id = 'haus-alt'`)
+      .run(new Date(now - 200 * DAY).toISOString());
+    const r = inbox.maintenance({
+      apply: true,
+      now,
+      ephemeralGraceMs: 0,
+      readArchiveMs: 0,
+      houseArchiveMs: 90 * DAY,
+      exportAfterMs: 0,
+    });
+    expect(r.steps.filter((x) => x.step === 'archive_house')).toHaveLength(1);
+    expect(inbox.findByMessageId('haus-alt')?.archived).toBe(1);
   });
 });
 
@@ -271,6 +321,57 @@ describe('CR #375 — Postfachnamen: Punktnamen und reservierte Namen', () => {
   it('lässt reguläre Namen weiter zu', () => {
     for (const good of ['codex', 'claude-code', 'hermes', 'administrator', 'claude-code-1fce80b4', 'a.b', 'x_1']) {
       expect(isValidMailboxName(good), good).toBe(true);
+    }
+  });
+});
+
+// ---------------------------------------------------------------- Runde 2
+describe('CR #375 Runde 2 — Validierung ist überall dieselbe', () => {
+  it('resolveMailbox weist haus und Punktnamen ab und fällt auf ein flüchtiges Postfach zurück', () => {
+    expect(resolveMailbox({ TLMCP_AGENT_NAME: 'haus' }, () => 'a1b2c3d4')).toEqual({
+      name: 'claude-code-a1b2c3d4',
+      kind: 'ephemeral',
+      agentType: 'claude-code',
+    });
+    expect(resolveMailbox({ TLMCP_AGENT_NAME: '..' }, () => 'a1b2c3d4').kind).toBe('ephemeral');
+    expect(resolveMailbox({ TLMCP_AGENT_TYPE: '.böse' }, () => 'a1b2c3d4').agentType).toBe('claude-code');
+    expect(resolveMailbox({ TLMCP_AGENT_NAME: 'codex' }, () => 'a1b2c3d4')).toEqual({
+      name: 'codex',
+      kind: 'fixed',
+      agentType: 'claude-code',
+    });
+  });
+
+  it('eine Zieladresse mit ungültiger Instanz landet im Hausbriefkasten statt unerreichbar', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'tlmcp-cr375-store-'));
+    const inbox = new AgentInbox(tmp);
+    try {
+      for (const [id, inst] of [
+        ['s1', 'haus'],
+        ['s2', '..'],
+        ['s3', '.x'],
+      ] as const) {
+        inbox.store('spiffe://thinklocal/node/peer', {
+          message_id: id,
+          to: `spiffe://thinklocal/host/218737f01e9140b2/agent/claude-code/instance/${inst}`,
+          body: 'x',
+          sent_at: new Date().toISOString(),
+        });
+        expect(inbox.findByMessageId(id)?.to_agent_instance, inst).toBeNull();
+      }
+      // Im Hausbriefkasten sieht sie jedes Postfach.
+      expect(inbox.list({ forInstance: 'codex' }).map((m) => m.message_id).sort()).toEqual(['s1', 's2', 's3']);
+      // Ein gültiger Name bleibt natürlich erhalten.
+      inbox.store('spiffe://thinklocal/node/peer', {
+        message_id: 'ok',
+        to: addr('codex'),
+        body: 'x',
+        sent_at: new Date().toISOString(),
+      });
+      expect(inbox.findByMessageId('ok')?.to_agent_instance).toBe('codex');
+    } finally {
+      inbox.close();
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

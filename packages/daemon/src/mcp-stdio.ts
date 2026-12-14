@@ -41,6 +41,7 @@ import {
 import { parseRuntimeMode } from './runtime-mode.js';
 import { chooseTargetAgent, type PeerLoad, type PeerEntry } from './peer-selection.js';
 import { startHeartbeat, resolveMailbox, type HeartbeatHandle } from './agent-heartbeat.js';
+import { isValidMailboxName } from './spiffe-uri.js';
 
 const DATA_DIR = process.env['TLMCP_DATA_DIR'] ?? getDefaultDataDir();
 const DAEMON_PORT = Number(process.env['TLMCP_PORT'] ?? '9440');
@@ -184,7 +185,8 @@ server.tool(
     to: z.string().describe('SPIFFE-URI des Ziel-Rechners (agent_id aus discover_peers) oder vollstaendige Postfach-Adresse .../instance/<name>'),
     to_agent: z
       .string()
-      .regex(/^[A-Za-z0-9._-]{1,64}$/)
+      // CR #375 Runde 2: deckungsgleich mit der REST-Pruefung (reservierte und Punktnamen).
+      .refine(isValidMailboxName, 'ungueltiger Postfachname')
       .optional()
       .describe('Postfach des Ziel-Agenten auf diesem Rechner, z.B. "codex", "hermes", "administrator"'),
     body: z.string().describe('Nachrichteninhalt als String (JSON.stringify wenn strukturiert)'),

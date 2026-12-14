@@ -12,7 +12,7 @@
  */
 import { existsSync, mkdirSync, writeFileSync, renameSync, readFileSync, openSync, fsyncSync, closeSync, unlinkSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { join, dirname } from 'node:path';
+import { join } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import type { AgentInbox, InboxMessage, MaintenanceReport } from './agent-inbox.js';
 import type { DaemonConfig } from './config.js';
@@ -34,18 +34,24 @@ export function resolveExportDir(
   exists: (p: string) => boolean = existsSync,
   env: Record<string, string | undefined> = process.env,
 ): string | null {
-  if (inboxCfg.export_dir) {
-    // CR #375 (Datenverlustpfad): Auch ein ausdrücklich konfiguriertes Ziel muss
-    // erreichbar sein. Liegt `export_dir` unter einem NAS-Mountpoint und ist die
-    // Freigabe gerade nicht eingehängt, legte `mkdirSync(..., { recursive: true })`
-    // die Ordnerkette im leeren Mountpoint lokal an; die Gegenprobe las danach die
-    // LOKALE Datei erfolgreich zurück, die DB-Zeilen wurden entfernt — und beim
-    // nächsten Einhängen verdeckte die Freigabe das Archiv. Deshalb: das Ziel selbst
-    // oder sein Elternverzeichnis muss bereits existieren, sonst kein Export.
-    if (exists(inboxCfg.export_dir) || exists(dirname(inboxCfg.export_dir))) return inboxCfg.export_dir;
-    return null;
-  }
   const roots = [env['AI_ROOT'], ...AI_ROOTS].filter((r): r is string => typeof r === 'string' && r.length > 0);
+  if (inboxCfg.export_dir) {
+    // CR #375 (Datenverlustpfad), nach Runde 2 verschärft: Auch ein ausdrücklich
+    // konfiguriertes Ziel muss nachweislich erreichbar sein. Liegt `export_dir` unter
+    // einem NAS-Mountpoint und ist die Freigabe nicht eingehängt, legte
+    // `mkdirSync(..., { recursive: true })` die Ordnerkette im leeren Mountpoint LOKAL
+    // an; die Gegenprobe las danach die lokale Datei erfolgreich zurück, die DB-Zeilen
+    // wurden entfernt — und beim nächsten Einhängen verdeckte die Freigabe das Archiv.
+    //   1. Das Ziel SELBST muss existieren. Die erste Fassung liess auch ein
+    //      vorhandenes Elternverzeichnis gelten — das ist bei `/mnt/AI/archiv` genau
+    //      der leere Mountpoint und half deshalb nicht (Runde-2-Befund).
+    //   2. Liegt das Ziel unter einer bekannten NAS-Wurzel, muss zusätzlich deren
+    //      Sentinel `CLAUDE.md` da sein — nur das belegt den eingehängten Zustand.
+    if (!exists(inboxCfg.export_dir)) return null;
+    const underRoot = roots.find((r) => inboxCfg.export_dir === r || inboxCfg.export_dir.startsWith(`${r}/`));
+    if (underRoot !== undefined && !exists(join(underRoot, 'CLAUDE.md'))) return null;
+    return inboxCfg.export_dir;
+  }
   const safeHost = safeHostSegment(hostname);
   for (const root of roots) {
     if (exists(join(root, 'CLAUDE.md'))) return join(root, '99_Scripts_and_Backups', 'thinklocal_archiv', safeHost);

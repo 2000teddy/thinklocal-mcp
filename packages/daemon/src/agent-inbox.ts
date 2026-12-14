@@ -240,6 +240,13 @@ export class AgentInbox {
     if (!cols.has('moved_from_instance')) {
       this.db.exec(`ALTER TABLE messages ADD COLUMN moved_from_instance TEXT`);
     }
+    // CR #375 Runde 2: Wann die Nachricht in den Hausbriefkasten gerettet wurde. Ohne
+    // diesen Zeitstempel zaehlte fuer `archive_house` weiter das alte `received_at`,
+    // und gerettete Post wurde im naechsten Lauf sofort archiviert, statt die volle
+    // `house_archive_days`-Frist im Hausbriefkasten zu bekommen.
+    if (!cols.has('moved_to_house_at')) {
+      this.db.exec(`ALTER TABLE messages ADD COLUMN moved_to_house_at TEXT`);
+    }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS message_mailbox_state (
         message_id TEXT NOT NULL,
@@ -407,7 +414,13 @@ export class AgentInbox {
         : null;
     try {
       normalizedTo = normalizeAgentId(payload.to);
-      toInstance = getAgentInstance(payload.to) ?? null;
+      // CR #375 Runde 2: Eine Instanzkomponente, die kein gueltiger Postfachname ist
+      // (z. B. `.../instance/haus` oder `.../instance/..`), landet NICHT als
+      // `to_agent_instance` in der DB. Sonst waere die Zeile unerreichbar: lesbar nur
+      // ueber `for_instance=haus` (HTTP 400) und quittierbar nur ohne `for_instance`
+      // (HTTP 403). Stattdessen Hausbriefkasten — dort sehen sie alle Agenten.
+      const rawInstance = getAgentInstance(payload.to) ?? null;
+      toInstance = isValidMailboxName(rawInstance) ? rawInstance : null;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { status: 'rejected', reason: `invalid target URI: ${msg}` };
@@ -841,11 +854,6 @@ export class AgentInbox {
       for (const r of rows) report.steps.push({ step, mailbox: r.mailbox, count: r.count, bytes: r.bytes ?? 0 });
     };
 
-    // CR #375: In den Hausbriefkasten gerettete ungelesene Post behält ihr `received_at`.
-    // Ohne diese Liste würde Schritt 3 sie im SELBEN Lauf archivieren (und Schritt 4 bei
-    // altem `received_at` sogar sofort auslagern), bevor ein anderer Agent sie sehen kann.
-    const rescued: string[] = [];
-
     // 1. flüchtige Postfächer auflösen
     if (opts.ephemeralGraceMs > 0) {
       const stale = (
@@ -867,15 +875,14 @@ export class AgentInbox {
         if (read.n > 0) report.steps.push({ step: 'dissolve_ephemeral', mailbox: name, count: read.n, bytes: read.b ?? 0, target: 'archiv' });
         if (opts.apply) {
           this.db.transaction(() => {
-            for (const r of this.db
-              .prepare(`SELECT message_id FROM messages WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NULL`)
-              .all(name) as Array<{ message_id: string }>) {
-              rescued.push(r.message_id);
-            }
+            // CR #375: `moved_to_house_at` setzen, damit Schritt 3 ab hier rechnet und
+            // nicht ab dem alten `received_at` — sonst waere die gerettete Post schon
+            // im naechsten Lauf archiviert, bevor jemand sie sehen konnte.
             this.db
-              .prepare(`UPDATE messages SET moved_from_instance = to_agent_instance, to_agent_instance = NULL
+              .prepare(`UPDATE messages SET moved_from_instance = to_agent_instance, to_agent_instance = NULL,
+                               moved_to_house_at = ?
                          WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NULL`)
-              .run(name);
+              .run(new Date(now).toISOString(), name);
             this.db.prepare(`UPDATE messages SET archived = 1 WHERE to_agent_instance = ? AND archived = 0`).run(name);
             this.db.prepare(`UPDATE mailboxes SET dissolved_at = ? WHERE name = ?`).run(new Date(now).toISOString(), name);
           })();
@@ -892,12 +899,13 @@ export class AgentInbox {
 
     // 3. Hausbriefkasten, lange ungelesen → Archiv
     if (opts.houseArchiveMs > 0) {
-      // CR #375: gerade aus Schritt 1 gerettete Post in diesem Lauf überspringen.
-      const skip = rescued.length ? ` AND message_id NOT IN (${rescued.map(() => '?').join(', ')})` : '';
-      const where = `archived = 0 AND to_agent_instance IS NULL AND read_at IS NULL AND received_at < ?${skip}`;
-      const params = [iso(opts.houseArchiveMs), ...rescued];
-      group('archive_house', where, params);
-      if (opts.apply) this.db.prepare(`UPDATE messages SET archived = 1 WHERE ${where}`).run(...params);
+      // CR #375: Die Frist laeuft ab dem Eingang ODER, fuer gerettete Post, ab dem
+      // Zeitpunkt der Rettung. Das ersetzt die frühere `NOT IN`-Liste, die nur den
+      // laufenden Aufruf schuetzte und gegen SQLites Parametergrenze lief.
+      const where = `archived = 0 AND to_agent_instance IS NULL AND read_at IS NULL
+                       AND COALESCE(moved_to_house_at, received_at) < ?`;
+      group('archive_house', where, [iso(opts.houseArchiveMs)]);
+      if (opts.apply) this.db.prepare(`UPDATE messages SET archived = 1 WHERE ${where}`).run(iso(opts.houseArchiveMs));
     }
 
     // 4. altes Archiv monatsweise auslagern, erst nach bestätigtem Export entfernen

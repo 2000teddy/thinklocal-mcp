@@ -14,6 +14,7 @@
  * Reine Logik, Netz und Timer injizierbar → ohne Daemon testbar.
  */
 import { randomUUID } from 'node:crypto';
+import { isValidMailboxName } from './spiffe-uri.js';
 
 export interface HeartbeatDeps {
   /** POST /api/agent/heartbeat → HTTP-Status. Wirft bei Transportfehler. */
@@ -79,7 +80,10 @@ export function resolveMailbox(
   env: Record<string, string | undefined>,
   random: () => string = () => randomUUID().replace(/-/g, '').slice(0, 8),
 ): { name: string; kind: 'fixed' | 'ephemeral'; agentType: string } {
-  const ok = (v: string | undefined): v is string => typeof v === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(v);
+  // CR #375 Runde 2: dieselbe Pruefung wie die REST-Schicht. Vorher akzeptierte der
+  // Heartbeat `TLMCP_AGENT_NAME=haus` oder Punktnamen, die der Daemon danach bei JEDEM
+  // Inbox-Werkzeug mit HTTP 400 abwies.
+  const ok = (v: string | undefined): v is string => isValidMailboxName(v);
   const agentType = ok(env['TLMCP_AGENT_TYPE']) && env['TLMCP_AGENT_TYPE'].length <= 55 ? env['TLMCP_AGENT_TYPE'] : 'claude-code';
   if (ok(env['TLMCP_AGENT_NAME'])) return { name: env['TLMCP_AGENT_NAME'], kind: 'fixed', agentType };
   return { name: `${agentType}-${random()}`, kind: 'ephemeral', agentType };
