@@ -102,12 +102,26 @@ describe('Schema', () => {
     inbox.close();
     const Database = (await import('better-sqlite3')).default;
     const raw = new Database(join(dir, 'inbox', 'inbox.db'));
-    raw.exec('DROP TABLE mailboxes; ALTER TABLE messages DROP COLUMN moved_from_instance;');
+    // CR #375 Runde 5: `moved_to_house_at` mit entfernen — die Spalte kam erst in Runde 2
+    // dazu, eine v4-DB aus dem Stand davor hat sie nicht, und ohne diesen Fall war der
+    // Nachzug ungetestet.
+    raw.exec(
+      'DROP TABLE mailboxes; ALTER TABLE messages DROP COLUMN moved_from_instance; ALTER TABLE messages DROP COLUMN moved_to_house_at;',
+    );
     raw.close();
     inbox = new AgentInbox(dir);
     inbox.touchMailbox('codex', 'fixed', 'codex');
     expect(inbox.listMailboxes().some((m) => m.mailbox === 'codex')).toBe(true);
     expect(put('codex').r.status).toBe('delivered');
+    // Der Aufräumlauf greift auf `moved_to_house_at` zu und darf nicht an der Spalte scheitern.
+    const report = inbox.maintenance({
+      apply: true,
+      ephemeralGraceMs: 0,
+      readArchiveMs: 0,
+      houseArchiveMs: 0,
+      exportAfterMs: 365 * 24 * 3_600_000,
+    });
+    expect(report.applied).toBe(true);
   });
 });
 
@@ -155,7 +169,9 @@ describe('Export aufs NAS', () => {
     expect(inbox.findByMessageId(a.id)).toBeDefined();
 
     const done = runInboxCleanup({ inbox, config: cfg, hostname: 'm6', exportDir: out, now: later, audit: (d) => audit.push(d) }, true);
-    const month = new Date().toISOString().slice(0, 7);
+    // CR #375 Runde 5 (NIT aus Runde 1): nicht erneut `new Date()` lesen — laeuft der Test
+    // ueber 00:00 UTC am Monatsende, weichen erzeugter Dateiname und Erwartung auseinander.
+    const month = String(done.exported_files[0]?.month);
     expect(done.exported_files).toEqual([{ month, file: join(out, `${month}.jsonl.gz`), count: 1 }]);
     const lines = gunzipSync(readFileSync(join(out, `${month}.jsonl.gz`))).toString('utf-8').trim().split('\n');
     expect(JSON.parse(lines[0] ?? '{}')).toMatchObject({ message_id: a.id, body: 'alt', to_agent_instance: 'codex' });

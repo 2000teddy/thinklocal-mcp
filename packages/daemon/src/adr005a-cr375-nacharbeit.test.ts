@@ -13,18 +13,33 @@
  *       selben Lauf archiviert
  *   M   isValidMailboxName: '.', '..', führender Punkt und der reservierte Name 'haus'
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AgentInbox } from './agent-inbox.js';
 import { registerInboxApi } from './inbox-api.js';
-import { resolveExportDir, makeFileExporter, safeHostSegment, EXPORT_DIR_MARKER } from './inbox-cleanup.js';
+import {
+  resolveExportDir,
+  makeFileExporter,
+  safeHostSegment,
+  runInboxCleanup,
+  EXPORT_DIR_MARKER,
+} from './inbox-cleanup.js';
 import { isValidMailboxName } from './spiffe-uri.js';
 import { resolveMailbox } from './agent-heartbeat.js';
 
 const DAY = 24 * 3_600_000;
+/** Alle Fristen aus, ausser dem Export — so greift je Test genau der geprueefte Schritt. */
+const CLEANUP_CFG = {
+  ephemeral_grace_hours: 0,
+  read_archive_days: 0,
+  house_archive_days: 0,
+  export_after_days: 365,
+  export_dir: '',
+  cleanup_interval_minutes: 0,
+};
 const NODE = 'spiffe://thinklocal/host/218737f01e9140b2/agent/claude-code';
 const addr = (mb: string | null) =>
   mb ? `${NODE.replace('/agent/claude-code', `/agent/${mb}`)}/instance/${mb}` : NODE;
@@ -94,8 +109,17 @@ describe('CR #375 / H1 — Exporter räumt die Temp-Datei auf', () => {
     }) as unknown as Parameters<ReturnType<typeof makeFileExporter>>[1][number];
 
   it('schlaegt der Schreibvorgang fehl, bleibt kein halbes Artefakt zurueck', () => {
-    // `mkdirSync` scheitert, weil unter dem Zielpfad eine Datei liegt → der Exporter wirft,
-    // und im Zielordner entsteht weder Temp- noch Zieldatei.
+    // CR #375 Runde 5: Der frühere Fall scheiterte schon an `mkdirSync`, bevor überhaupt eine
+    // Temp-Datei entstand — damit lief er am `catch`-Aufräumpfad vorbei und wäre auch mit der
+    // fehlerhaften Runde-1-Fassung grün gewesen. Hier scheitert die Gegenprobe NACH dem
+    // Schreiben der Temp-Datei (0 Datensätze gegen 1 zurückgelesene Zeile): genau der Pfad,
+    // auf dem eine halbe Datei liegen bleiben könnte.
+    expect(() => makeFileExporter(dir)('2026-02', [], [])).toThrow(/Gegenprobe/);
+    expect(readdirSync(dir).filter((f) => f.includes('.tmp-'))).toHaveLength(0);
+    expect(existsSync(join(dir, '2026-02.jsonl.gz'))).toBe(false);
+  });
+
+  it('schlaegt der Zielordner selbst fehl, wirft der Exporter vor jedem Schreiben', () => {
     const brokenDir = join(dir, 'kaputt');
     writeFileSync(brokenDir, 'keine Datei-Ablage');
     expect(() => makeFileExporter(brokenDir)('2026-02', [row('a')], [])).toThrow();
@@ -112,11 +136,24 @@ describe('CR #375 / H1 — Exporter räumt die Temp-Datei auf', () => {
     expect(readdirSync(dir).filter((f) => f.includes('.tmp-'))).toHaveLength(0);
   });
 
-  it('eine liegengebliebene Temp-Datei blockiert den Export nicht', () => {
+  it('eine liegengebliebene Temp-Datei der alten PID-Benennung blockiert den Export nicht', () => {
+    // CR #375 Runde 5: Vorher hiess die Altdatei `.tmp-stale` und haette auch mit der alten,
+    // festen Benennung nie kollidiert. Jetzt traegt sie genau den Namen, den die fehlerhafte
+    // Fassung erzeugt hat — mit `flag: 'wx'` waere das ein dauerhaftes EEXIST gewesen.
     const exporter = makeFileExporter(dir);
-    writeFileSync(join(dir, '2026-04.jsonl.gz.tmp-stale'), 'alt');
+    writeFileSync(join(dir, `2026-04.jsonl.gz.tmp-${process.pid}`), 'alt');
     expect(() => exporter('2026-04', [row('a')], [])).not.toThrow();
     expect(existsSync(join(dir, '2026-04.jsonl.gz'))).toBe(true);
+  });
+
+  it('ist das Ziel beim Schreiben nicht mehr erreichbar, wird nicht exportiert (TOCTOU)', () => {
+    // Zweiter Monat scheitert: der Mount bricht zwischen den Monaten weg.
+    let calls = 0;
+    const exporter = makeFileExporter(dir, () => '2026-01-01T00:00:00.000Z', () => ++calls < 2);
+    expect(exporter('2026-05', [row('a')], [])).toContain('2026-05.jsonl.gz');
+    expect(() => exporter('2026-06', [row('b')], [])).toThrow(/nicht mehr erreichbar/);
+    expect(existsSync(join(dir, '2026-06.jsonl.gz'))).toBe(false);
+    expect(readdirSync(dir).filter((f) => f.includes('.tmp-'))).toHaveLength(0);
   });
 });
 
@@ -326,6 +363,87 @@ describe('CR #375 — Postfachnamen: Punktnamen und reservierte Namen', () => {
   });
 });
 
+// ---------------------------------------------------------------- Runde 5 (Tests nachgezogen)
+describe('CR #375 Runde 5 — die Runde-4-Nachbesserungen bekommen ihre Tests', () => {
+  let tmp: string;
+  let inbox: AgentInbox;
+  const addr = (inst: string | null): string => (inst === null ? NODE : `${NODE}/instance/${inst}`);
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'tlmcp-cr375-r5-'));
+    inbox = new AgentInbox(tmp);
+  });
+  afterEach(() => {
+    inbox.close();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const put = (id: string, inst: string | null, ageDays: number, read: boolean): void => {
+    inbox.store('spiffe://thinklocal/node/peer', {
+      message_id: id,
+      to: addr(inst),
+      body: 'x',
+      sent_at: new Date().toISOString(),
+    });
+    const raw = inbox as unknown as { db: { prepare: (q: string) => { run: (...a: unknown[]) => void } } };
+    const ts = new Date(Date.now() - ageDays * DAY).toISOString();
+    raw.db
+      .prepare(`UPDATE messages SET received_at = ?, read_at = ? WHERE message_id = ?`)
+      .run(ts, read ? ts : null, id);
+  };
+
+  it('die Vorschau zaehlt gelesene Post eines aufzuloesenden Postfachs nicht doppelt', () => {
+    // Das Postfach ist flüchtig, lange ohne Heartbeat (Schritt B löst es auf) und seine Post
+    // ist zugleich alt genug für Schritt C. Vorher stand sie in beiden Schritten.
+    inbox.touchMailbox('fluechtig-aaaabbbb', 'ephemeral', 'claude-code');
+    put('p1', 'fluechtig-aaaabbbb', 100, true);
+    const raw = inbox as unknown as { db: { prepare: (q: string) => { run: (...a: unknown[]) => void } } };
+    raw.db
+      .prepare(`UPDATE mailboxes SET last_seen_at = ? WHERE name = 'fluechtig-aaaabbbb'`)
+      .run(new Date(Date.now() - 2 * DAY).toISOString());
+    const base = {
+      ephemeralGraceMs: DAY,
+      readArchiveMs: 30 * DAY,
+      houseArchiveMs: 90 * DAY,
+      exportAfterMs: 365 * DAY,
+      isOnline: () => false,
+    };
+    const preview = inbox.maintenance({ ...base, apply: false });
+    const count = (r: typeof preview, step: string): number =>
+      r.steps.filter((x) => x.step === step).reduce((n, x) => n + x.count, 0);
+    expect(count(preview, 'dissolve_ephemeral')).toBe(1);
+    expect(count(preview, 'archive_read')).toBe(0); // vorher: ebenfalls 1 → doppelt
+    const applied = inbox.maintenance({ ...base, apply: true });
+    expect(count(applied, 'archive_read')).toBe(0);
+  });
+
+  it('ohne Exportziel meldet ein Lauf ohne Kandidaten kein export_skipped', () => {
+    put('frisch', null, 1, false);
+    const r = runInboxCleanup(
+      { inbox, config: CLEANUP_CFG, hostname: 'm6', exportDir: null, audit: () => undefined },
+      true,
+    );
+    expect(r.export_skipped).toBeNull();
+  });
+
+  it('ohne Exportziel meldet ein Lauf MIT Kandidaten export_skipped und zaehlt sie nicht als bewegt', () => {
+    put('uralt', null, 900, true);
+    const raw = inbox as unknown as { db: { prepare: (q: string) => { run: (...a: unknown[]) => void } } };
+    raw.db.prepare(`UPDATE messages SET archived = 1 WHERE message_id = 'uralt'`).run();
+    const audit: string[] = [];
+    const r = runInboxCleanup(
+      { inbox, config: CLEANUP_CFG, hostname: 'm6', exportDir: null, audit: (d) => audit.push(d) },
+      true,
+    );
+    expect(r.export_skipped).toMatch(/kein Exportziel/);
+    expect(r.steps.some((st) => st.step === 'export_archive' && st.count > 0)).toBe(true);
+    // Die Summenzeile darf den nicht ausgelagerten Satz nicht als bewegt fuehren.
+    expect(audit[0]).toMatch(/0 Nachricht\(en\)/);
+    expect(audit.some((a) => a.startsWith('export_archive '))).toBe(false);
+    expect(inbox.findByMessageId('uralt')).toBeDefined(); // nichts entfernt
+  });
+});
+
 // ---------------------------------------------------------------- Runde 4
 describe('CR #375 Runde 4 — abgelehnte Zustellung ist nicht gesendet', () => {
   let tmp: string;
@@ -348,6 +466,13 @@ describe('CR #375 Runde 4 — abgelehnte Zustellung ist nicht gesendet', () => {
       ownPublicKeyPem: '-----dummy-----',
       ownPrivateKeyPem: '-----dummy-----',
       onSent: (id: string) => sent.push(id),
+      agentRegistry: {
+        list: () => [
+          { instanceId: 'codex', agentType: 'claude-code' },
+          { instanceId: 'claude-code-1fce80b4', agentType: 'claude-code' },
+          { instanceId: 'gemini-abcdef12', agentType: 'gemini-cli' },
+        ],
+      },
     } as unknown as Parameters<typeof registerInboxApi>[1]);
     await server.ready();
   });
@@ -371,6 +496,55 @@ describe('CR #375 Runde 4 — abgelehnte Zustellung ist nicht gesendet', () => {
     // Weder Audit-Haken noch Inbox-Zeile.
     expect(sent).toEqual([]);
     expect(inbox.list()).toEqual([]);
+  });
+
+  it('Broadcast /instance/* bleibt von der neuen Pruefung ausgenommen', async () => {
+    // `*` ist kein gültiger Postfachname — die Ausnahme muss greifen, sonst wäre der
+    // Rundruf an alle Postfächer eines Rechners mit Runde 4 kaputtgegangen.
+    const res = await server.inject({
+      method: 'POST',
+      url: '/api/inbox/send',
+      remoteAddress: '127.0.0.1',
+      payload: { to: `${NODE}/instance/*`, body: 'x' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ delivery: 'broadcast' });
+    // Beide registrierten Postfaecher haben die Nachricht bekommen.
+    expect(inbox.list({ forInstance: 'codex' })).toHaveLength(1);
+    expect(inbox.list({ forInstance: 'claude-code-1fce80b4' })).toHaveLength(1);
+  });
+
+  it('der Rundruf an einen Agententyp erreicht nur dessen Postfaecher', async () => {
+    const res = await server.inject({
+      method: 'POST',
+      url: '/api/inbox/send',
+      remoteAddress: '127.0.0.1',
+      payload: { to: `${NODE}/instance/*`, body: 'x' },
+    });
+    expect(res.statusCode).toBe(200);
+    // `gemini-abcdef12` ist ein anderer Agententyp und bekommt nichts.
+    expect(inbox.list({ forInstance: 'gemini-abcdef12' })).toHaveLength(0);
+  });
+
+  it('lehnt die Inbox die Nachricht selbst ab, ist die Antwort 400 und kein sent', async () => {
+    // Vorpruefung passieren lassen, Ablehnung erst in store() — genau der Pfad, den Runde 3
+    // eingefuehrt und Runde 4 als "trotzdem sent" aufgedeckt hat.
+    const spy = vi
+      .spyOn(inbox, 'store')
+      .mockReturnValue({ status: 'rejected', reason: 'invalid mailbox name in target URI: haus' });
+    const res = await server.inject({
+      method: 'POST',
+      url: '/api/inbox/send',
+      remoteAddress: '127.0.0.1',
+      payload: { to: `${NODE}/instance/codex`, body: 'x' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({
+      error: 'message rejected by inbox',
+      reason: expect.stringContaining('invalid'),
+    });
+    expect(sent).toEqual([]); // kein AGENT_MESSAGE_TX fuer eine verworfene Nachricht
+    spy.mockRestore();
   });
 
   it('ein gültiges Postfach in der Zieladresse geht weiter durch', async () => {
@@ -452,6 +626,18 @@ describe('CR #375 Runde 3 — Auslagern vor dem Archivieren', () => {
     raw.db
       .prepare(`UPDATE messages SET received_at = ?, read_at = ? WHERE message_id = 'alt3'`)
       .run(new Date(now - 800 * DAY).toISOString(), new Date(now - 800 * DAY).toISOString());
+    // CR #375 Runde 5: ein gemischter Fall — `alt4` ist schon archiviert und damit ein echter
+    // Exportkandidat. Vorher verglich der Test nur [] mit [] und haette die Umstellung der
+    // Schrittfolge gar nicht bemerkt.
+    inbox.store('spiffe://thinklocal/node/peer', {
+      message_id: 'alt4',
+      to: addr(null),
+      body: 'x',
+      sent_at: new Date().toISOString(),
+    });
+    raw.db
+      .prepare(`UPDATE messages SET received_at = ?, read_at = ?, archived = 1 WHERE message_id = 'alt4'`)
+      .run(new Date(now - 900 * DAY).toISOString(), new Date(now - 900 * DAY).toISOString());
     const base = {
       now,
       ephemeralGraceMs: DAY,
@@ -462,8 +648,9 @@ describe('CR #375 Runde 3 — Auslagern vor dem Archivieren', () => {
     };
     const preview = inbox.maintenance({ ...base, apply: false });
     const applied = inbox.maintenance({ ...base, apply: true });
-    const ids = (r: typeof preview) => r.steps.filter((x) => x.step === 'export_archive').map((x) => x.count);
-    expect(ids(applied)).toEqual(ids(preview));
+    const counts = (r: typeof preview) => r.steps.filter((x) => x.step === 'export_archive').map((x) => x.count);
+    expect(counts(preview)).toEqual([1]); // nur alt4, nicht die im selben Lauf archivierte alt3
+    expect(counts(applied)).toEqual(counts(preview));
   });
 });
 

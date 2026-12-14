@@ -255,9 +255,16 @@ describe('ADR-005a Schema v4', () => {
     // gesetzt hat — direkt auf `messages`. `markRead()` ohne Postfach schreibt seit CR #375
     // in den Postfach-Zustand (Altclient-Postfach) und wäre hier kein v3-Zustand mehr.
     raw.prepare("UPDATE messages SET read_at = '2026-11-02T00:00:00.000Z' WHERE message_id = 'alt-gelesen'").run();
+    // CR #375 Runde 5: eine ECHTE v3-DB nachstellen — alle v4-Zutaten weg, nicht nur die
+    // Zustandstabelle. Vorher blieben `mailboxes`, `from_agent_instance`,
+    // `moved_from_instance` und `moved_to_house_at` stehen, sodass der Test nur die
+    // Wiederanlage von `message_mailbox_state` prüfte.
     raw.exec('DROP TABLE message_mailbox_state');
+    raw.exec('DROP TABLE IF EXISTS mailboxes');
+    raw.exec('ALTER TABLE messages DROP COLUMN from_agent_instance');
+    raw.exec('ALTER TABLE messages DROP COLUMN moved_from_instance');
+    raw.exec('ALTER TABLE messages DROP COLUMN moved_to_house_at');
     raw.pragma('user_version = 3');
-    // Spalte from_agent_instance bleibt — applyV4Ddl ist idempotent
     raw.close();
 
     const inbox = new AgentInbox(dir);

@@ -98,21 +98,6 @@ level = "info"           # trace, debug, info, warn, error, fatal
 # deklarierten `[[mcp.share]]`-MCPs tatsaechlich als `mcp:<server>` announced. Default
 # false (fail-safe) → ein Spoke, der nur das Template ausliefert, announced KEINE
 # Phantom-Provider. Der Hub setzt `serve_shared = true` (oder Env TLMCP_MCP_SERVE_SHARED=1).
-[inbox]
-# ADR-005a (Christian, 14.12.2026): Muellsammlung und Archiv der Agenten-Postfaecher.
-# Jede Frist mit 0 abschaltbar. Diese Werte sind die Standardwerte; hier aendern, nicht per Umgebungsvariable.
-ephemeral_grace_hours = 24      # fluechtiges Postfach ohne Heartbeat -> aufloesen, ungelesene Post -> Hausbriefkasten
-read_archive_days = 30          # gelesene Post -> Archiv
-house_archive_days = 90         # Hausbriefkasten, so lange ungelesen -> Archiv
-export_after_days = 365         # Archiv -> monatsweise .jsonl.gz aufs NAS, erst nach Gegenprobe aus der DB
-export_dir = ""                 # leer = <AI>/99_Scripts_and_Backups/thinklocal_archiv/<hostname>
-                                # Ein EIGENER Pfad wird nur benutzt, wenn darin die Markerdatei
-                                # .thinklocal-archiv liegt (einmal `touch <pfad>/.thinklocal-archiv`).
-                                # Ohne Marker wird nichts ausgelagert und nichts geloescht — ein
-                                # nicht eingehaengter Mountpoint existiert sonst als leerer Ordner,
-                                # und das Archiv landete lokal, waehrend die DB geleert wird.
-cleanup_interval_minutes = 60   # automatischer Aufraeumlauf; 0 = nur von Hand (inbox_cleanup)
-
 [mcp]
 serve_shared = false
 
@@ -162,3 +147,18 @@ tools = ["list_clients", "list_devices", "get_status"]
 version = "1.0.0"
 permissions = ["network.read"]
 trust_level = 4
+
+[inbox]
+# ADR-005a (Christian, 14.12.2026): Muellsammlung und Archiv der Agenten-Postfaecher.
+# Jede Frist mit 0 abschaltbar. Diese Werte sind die Standardwerte; hier aendern, nicht per Umgebungsvariable.
+ephemeral_grace_hours = 24      # fluechtiges Postfach ohne Heartbeat -> aufloesen, ungelesene Post -> Hausbriefkasten
+read_archive_days = 30          # gelesene Post -> Archiv
+house_archive_days = 90         # Hausbriefkasten, so lange ungelesen -> Archiv
+export_after_days = 365         # Archiv -> monatsweise .jsonl.gz aufs NAS, erst nach Gegenprobe aus der DB
+export_dir = ""                 # leer = <AI>/99_Scripts_and_Backups/thinklocal_archiv/<hostname>
+                                # Ein EIGENER Pfad wird nur benutzt, wenn darin die Markerdatei
+                                # .thinklocal-archiv liegt (einmal `touch <pfad>/.thinklocal-archiv`).
+                                # Ohne Marker wird nichts ausgelagert und nichts geloescht — ein
+                                # nicht eingehaengter Mountpoint existiert sonst als leerer Ordner,
+                                # und das Archiv landete lokal, waehrend die DB geleert wird.
+cleanup_interval_minutes = 60   # automatischer Aufraeumlauf; 0 = nur von Hand (inbox_cleanup)

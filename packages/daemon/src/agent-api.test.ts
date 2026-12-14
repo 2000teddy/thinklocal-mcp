@@ -142,6 +142,19 @@ describe('agent-api (ADR-004 Phase 2)', () => {
       expect(res.statusCode).toBe(400);
     });
 
+    // CR #375 Runde 5: Die in Runde 3 nachgeruestete Namenspruefung war ungetestet.
+    it('rejects reserved and dot instance_ids (ADR-005a, CR #375)', async () => {
+      for (const bad of ['haus', 'HAUS', '.', '..', '.versteckt', 'x'.repeat(65)]) {
+        const res = await ctx.server.inject({
+          method: 'POST',
+          url: '/api/agent/register',
+          payload: { agent_type: 'claude-code', instance_id: bad },
+          remoteAddress: '127.0.0.1',
+        });
+        expect(res.statusCode, bad).toBe(400);
+      }
+    });
+
     it('rejects re-registration with a different agent_type (409)', async () => {
       await ctx.server.inject({
         method: 'POST',

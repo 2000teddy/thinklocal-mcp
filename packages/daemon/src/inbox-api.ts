@@ -308,7 +308,14 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
         }
         target = buildMailboxUri(body.to, body.to_agent);
       }
-      normalizedTo = normalizeAgentId(target);
+      // CR #375 Runde 5: Beim Rundruf zuerst das `*` abschneiden. `normalizeAgentId` weist
+      // `*` als Instanzkomponente ab — der Broadcast-Zweig weiter unten war damit für jede
+      // 4-komponentige Zieladresse unerreichbar (Befund B3 lief ins Leere, HTTP 400
+      // "invalid target SPIFFE-URI"). `normalizedTo` ist danach genau der Rechnerteil, den
+      // die Rundruf-Schleife ohnehin wieder mit `/instance/<id>` zusammensetzt.
+      normalizedTo = normalizeAgentId(
+        target.endsWith('/instance/*') ? target.slice(0, -'/instance/*'.length) : target,
+      );
     } catch (err) {
       const msg = err instanceof SpiffeUriError ? err.message : String(err);
       return reply.code(400).send({ error: `invalid target SPIFFE-URI: ${msg}` });
@@ -367,8 +374,9 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
           message_id: randomUUID(),
           to: `${normalizedTo}/instance/${inst.instanceId}`,
         };
-        inbox.store(ownAgentId, targetPayload);
-        results.push({ instance_id: inst.instanceId, status: 'delivered' });
+        // CR #375 Runde 5: den tatsaechlichen Ausgang melden statt pauschal 'delivered'.
+        const r = inbox.store(ownAgentId, targetPayload);
+        results.push({ instance_id: inst.instanceId, status: r.status });
       }
       log?.info({ to: body.to, fanout: results.length }, 'AGENT_MESSAGE broadcast');
       eventBus?.emit('inbox:new', { from: ownAgentId, message_id: messageId, to: body.to, broadcast: true, fanout: results.length });

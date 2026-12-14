@@ -14,7 +14,7 @@ Zeilen haben `to_agent_instance = NULL`, `read_inbox` kennt keinen Instanzfilter
 Rechners (Claude-Sitzungen, Codex, Hermes, Administrator) teilen ein Postfach. Wer zuerst `read_inbox`
 aufruft und markiert, liest den anderen die Post weg. Christian ging immer von Postfächern je Agent aus.
 
-Der TH01-Bericht vom 18.11.2026 hat drei Blocker am Code belegt:
+Der TH01-Bericht vom 18.11.2026 hat folgende Blocker am Code belegt (B1–B4; B5 des Berichts betraf die Doku und steht nicht in dieser Tabelle):
 
 | # | Befund | Ursache |
 |---|---|---|
@@ -51,7 +51,7 @@ Der TH01-Bericht vom 18.11.2026 hat drei Blocker am Code belegt:
    damit Antworten im richtigen Postfach landen. Ältere Peers ignorieren das Feld.
 8. **Sichtbarkeit:** `GET /api/inbox/mailboxes` (lokal) und `capabilities.mailboxes` in der Agent-Card
    (Namen + online, ohne Zähler) → `discover_peers` zeigt die Agenten je Rechner.
-9. **Broadcast** `…/agent/<typ>/instance/*` erreicht nur Instanzen dieses Typs (Befund B3 des Berichts).
+9. **Broadcast** `…/agent/<typ>/instance/*` erreicht nur Instanzen dieses Typs (Wunsch aus dem Bericht; B3 selbst ist der Altbestands-Filter, siehe Tabelle oben).
 
 10. **Müllsammlung** (Daemon, alle Zahlen im Abschnitt `[inbox]` von `daemon.toml`, 0 = Schritt aus; Christian: Einstellungen gehören in die Konfiguration. `TLMCP_INBOX_*` überschreibt die Datei und ist nur Notbehelf, nicht in plist/Unit verwenden):
     | Schritt | Standard | Wirkung |
@@ -81,9 +81,14 @@ Der TH01-Bericht vom 18.11.2026 hat drei Blocker am Code belegt:
     und ungelesene Nachrichten; `discover_peers` zeigt die Postfächer je Rechner **ohne** Zähler
     (`capabilities.mailboxes`, siehe Punkt 8 — ein Review-Befund hat den Widerspruch zu einer früheren
     Fassung dieses Punktes aufgedeckt).
+11b. **Nachtrag CR #375 Runde 5:** Der Rundruf aus Punkt 9 war **unerreichbar** — `normalizeAgentId()`
+    weist `*` als Instanzkomponente ab und lieferte HTTP 400, bevor der Rundruf-Zweig überhaupt lief.
+    `POST /api/inbox/send` schneidet `/instance/*` jetzt vor dem Normalisieren ab, und die Zustellliste
+    meldet den tatsächlichen Ausgang je Postfach statt pauschal `delivered`.
 12. **Reservierte und ungültige Postfachnamen (CR #375):** `haus` ist der Anzeigename des Hausbriefkastens
-    und als Postfachname gesperrt; `.`, `..` und führende Punkte ebenso, weil sie als Pfadsegment im
-    Exportpfad und in der SPIFFE-URI landen würden. Dieselbe Prüfung gilt in `TLMCP_AGENT_NAME`, im
+    und als Postfachname gesperrt; `.`, `..` und führende Punkte ebenso, weil sie als Pfadsegment in die
+    SPIFFE-URI eingehen würden (im Exportpfad steht nicht der Postfachname, sondern der Rechnername — den
+    entschärft `safeHostSegment()` gesondert). Dieselbe Prüfung gilt in `TLMCP_AGENT_NAME`, im
     MCP-Schema für `to_agent`, bei `POST /api/agent/register` und beim Speichern einer Nachricht; eine
     Zieladresse mit ungültiger Instanzkomponente wird abgelehnt statt still umgeleitet.
 
@@ -96,23 +101,27 @@ Der TH01-Bericht vom 18.11.2026 hat drei Blocker am Code belegt:
   („recipient mismatch"). Postfach-Adressierung über Rechner hinweg setzt den Rollout auf dem Ziel voraus;
   Post an die Rechner-URI ohne `to_agent` funktioniert mit allen Versionen (landet im Hausbriefkasten).
 - Altclients (mcp-stdio vor ADR-005a, bis zum Neustart der jeweiligen Sitzung) markieren
-  Hausbriefkasten-Post weiterhin global als gelesen. Das endet, sobald alle Sitzungen neu gestartet sind.
+  Hausbriefkasten-Post **seit der CR-Nacharbeit zu #375 nicht mehr global**, sondern im reservierten
+  Postfach `(legacy)`. Sie sehen ihre eigenen Markierungen (dieselbe Sicht liest denselben Zustand), aber
+  sie nehmen keinem Postfach mehr die Post weg. Einen globalen `read_at` gibt es nur noch für Altbestand,
+  der vor v4 markiert wurde.
 - Codex, Hermes und Administrator bekommen ihr festes Postfach erst mit `TLMCP_AGENT_NAME` im jeweiligen
   MCP-Eintrag; bis dahin laufen sie mit einem flüchtigen Postfach.
-- Die Müllsammlung arbeitet mit dem globalen Gelesen-Status; im Hausbriefkasten gilt eine Nachricht erst als
-  gelesen, wenn ein Altclient sie global markiert hat — sonst greift die 90-Tage-Regel.
+- Die Müllsammlung arbeitet mit dem globalen Gelesen-Status in `messages.read_at`. Markierungen je Postfach
+  (auch die des `(legacy)`-Postfachs) setzen ihn nicht; für Hausbriefkasten-Post greift deshalb in aller
+  Regel die 90-Tage-Regel ab Eingang bzw. ab `moved_to_house_at`.
 
 ## Sicherheitsaudit (23.11.2026)
 
 Die Änderung berührt H-02 (Inbox ohne Principal-Prüfung) nur lokal: alle Inbox-Routen bleiben
-`requireLocal`, das neue `/api/inbox/mailboxes` ebenso. Der Empfangspfad akzeptiert weiterhin nur
+`requireLocal`, die beiden neuen Routen `GET /api/inbox/mailboxes` und `POST /api/inbox/cleanup` ebenso. Der Empfangspfad akzeptiert weiterhin nur
 signierte Nachrichten gepairter Absender; neu ist nur, dass die Empfängeradresse über die Knoten-Kennung
 statt exakt verglichen wird — fremde Knoten-Kennungen werden nie angenommen. Kein Befund wird verschlechtert.
 Die Agent-Card nennt nun Postfachnamen; das ist eine kleine zusätzliche Auskunft an gepaarte Peers.
 
 ## Rückweg
 
-Schema v4 ist rein additiv (zwei Spalten, zwei Tabellen; eine v4-DB aus einem früheren Stand bekommt
+Schema v4 ist rein additiv (drei Spalten — `from_agent_instance`, `moved_from_instance`, `moved_to_house_at` — und zwei Tabellen; eine v4-DB aus einem früheren Stand bekommt
 fehlende Teile beim Öffnen nachgezogen). Eine ältere Daemon-Version liest eine v4-DB
 unverändert (Test „Rückweg" in `adr005a-postfaecher.test.ts`); Status je Postfach geht dabei verloren,
 Nachrichten nicht. Zurück = alten Stand auschecken und Daemon neu starten.

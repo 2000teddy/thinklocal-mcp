@@ -43,12 +43,22 @@ Audit nennt nur tatsächlich ausgelagerte Nachrichten, und `makeFileExporter` pr
 jedem Schreibvorgang. Tests: 2262 grün (24 Regressionstests).
 **Kein** Rollout, **kein** Daemon-Neustart.
 Details: `docs/architecture/ADR-005a-postfaecher-je-agent-feste-namen.md`, `changes/2026-12-14_adr005a-postfaecher.md`.
-**Compliance** (nachgetragen 2026-12-14 19:06): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️ (`pal:consensus`
-PATH-gesperrt, Ersatz ADR-005a vor dem Code), CG n/a, TS ✅ (CI am Kopf `5b6c44e`: 156 Dateien / 2238 Tests,
-`tsc --noEmit` sauber), **CR ⏳ offen** (noch kein Review, fällig vor dem Merge über einen anderen Anbieter),
-PC ⚠️ (`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen, Secret-Scan ohne Treffer), DO ✅. Die fehlende
-Zeile hatte das Gate „Check COMPLIANCE-TABLE.md updated“ (`ci.yml:105–117`) auf FAILURE und PR #375 auf
-`BLOCKED` gehalten. **Kein** Merge, **kein** Rollout.
+**Runde 5** (HIGH 0 / MEDIUM 6 / LOW 4 / NIT 2) ging erstmals seit Runde 1 wieder über Tests und Doku: drei
+Regressionstests prüften an der Sache vorbei (der Aufräumpfad des Exporters wurde nie betreten, die
+„liegengebliebene" Temp-Datei trug nie den kollidierenden Namen, und ein Vergleich stellte `[]` gegen
+`[]`), die Runde-4-Nachbesserungen waren ungetestet, und die Namensprüfung bei `POST /api/agent/register`
+ebenfalls. Beim Nachrüsten des Rundruf-Tests kam heraus, dass der typgefilterte Rundruf
+(`…/instance/*`) **nie funktioniert hat**: `normalizeAgentId()` weist `*` ab und lieferte HTTP 400,
+bevor der Rundruf-Zweig lief. Behoben, dazu die Doku-Befunde (Altclient-Verhalten in der ADR, Spaltenzahl
+v4, Befundnummern, `[inbox]`-Platzierung) und eine vollständige Offenlegung der Runde-1-Befunde in
+`changes/`.
+**Compliance** (Stand 2026-12-14 20:50, nachgeführt): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️
+(`pal:consensus` PATH-gesperrt, Ersatz: ADR-005a, begleitend zum Code entstanden), CG n/a, TS ✅
+(157 Dateien / 2271 Tests lokal grün, `tsc --noEmit` sauber), **CR ⏳** (fünf Runden gelaufen, die sechste
+steht aus — jede Runde fand noch etwas), PC ⚠️ (`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen,
+Secret-Scan ohne Treffer), DO ✅. Die anfangs fehlende Zeile hatte das Gate „Check COMPLIANCE-TABLE.md
+updated“ (`ci.yml:105–117`) auf FAILURE und PR #375 auf `BLOCKED` gehalten; das Gate ist seit `494b3e3`
+grün, der PR bleibt mangels Review blockiert. **Kein** Merge, **kein** Rollout.
 
 ## [Unreleased] — 2026-11-18 14:35
 

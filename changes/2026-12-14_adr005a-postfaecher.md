@@ -67,6 +67,31 @@ Rohbelege: `hermes/reports/belege/20261214_CR-PR375/`.
 | **M** `maintenance()` archivierte im selben Lauf die Post, die `dissolve_ephemeral` gerade in den Hausbriefkasten gerettet hatte | die in diesem Lauf geretteten `message_id` werden in Schritt 3 übersprungen; der nächste Lauf archiviert normal |
 | **M** `MAILBOX_NAME_REGEX` ließ `.` und `..` zu (Ausbruch aus `thinklocal_archiv` über den Hostnamen) und reservierte `haus` nicht | `isValidMailboxName` weist `.`, `..`, führende Punkte und `haus` (case-insensitive) ab; neuer `safeHostSegment()` entschärft Punktnamen im Pfad |
 
+**Vollständige Liste der Runde-1-Befunde (nachgetragen in Runde 5, weil die Tabelle oben nur die drei
+HIGH und vier MEDIUM des Implementierungslaufs nannte — Runde 5 hat genau diese Lücke gerügt):**
+
+*Implementierungslauf (HIGH 3 / MEDIUM 4 / LOW 8 / NIT 4):* die drei HIGH und vier MEDIUM stehen in der
+Tabelle oben. Die acht LOW und vier NIT betrafen Fehlertexte, Kommentare, die Beschreibung von
+`all_mailboxes`, den rohen Instanznamen im `inbox:new`-Event und die Anlaufpause der Müllsammlung; sie
+sind in den Runden 1 bis 4 mitbehoben (siehe die Tabellen der Runden 2 bis 4) oder waren reine Kosmetik.
+
+*Tests-und-Doku-Lauf (HIGH 0 / MEDIUM 6 / LOW 4 / NIT 2) — Stand nach Runde 5:*
+
+| Befund | Stand |
+|---|---|
+| M1 v3→v4-Migrationstest prüft keine echte v3-DB | **behoben** (Runde 5): der Test entfernt jetzt `mailboxes`, `from_agent_instance`, `moved_from_instance` und `moved_to_house_at`, nicht nur die Zustandstabelle |
+| M2 Fehlerpfade des echten NAS-Exporters ungetestet | **teilweise behoben**: Gegenprobe-Fehler nach dem Schreiben, liegengebliebene Temp-Datei der alten PID-Benennung, kaputter Zielordner und Mehrmonatsabbruch (TOCTOU) haben Tests; ein Lauf gegen ein schreibgeschütztes Verzeichnis fehlt weiter |
+| M3 Zusammenspiel der Wartungsschritte ungetestet | **teilweise behoben**: gerettete Post über zwei Läufe, Vorschau ohne Doppelzählung bei gleichzeitigem `dissolve_ephemeral` und `archive_read`, Reihenfolge Export-vor-Archiv; ein Lauf mit allen vier Standardfristen gleichzeitig fehlt weiter |
+| M4 Randfälle Adressierung/403/Validierung/Broadcast | **teilweise behoben**: 403-Pfad, `for_instance`-Validierung, reservierte Namen, Register-Validierung und der typgefilterte Rundruf haben jetzt Tests — Letzterer deckte in Runde 5 auf, dass der Rundruf gar nicht erreichbar war. Offen bleiben Trust-Domain- und Präfix-Randfälle von `isAddressedToSelf` sowie der Remote-Empfangspfad in `index.ts` |
+| M5 COMPLIANCE-Zeile #375 vermischte Doku-Commit und PR | **behoben** (Runde 1): „Risiko-Delta null" und „Doku-only" korrigiert, ADR-Entstehung als begleitend benannt |
+| M6 ADR-Widerspruch Punkt 8/11 zu `discover_peers` | **behoben** (Runde 3) |
+| L1 Heartbeat: `stop()`, Nebenläufigkeit, 404-Pfad ungetestet | **offen** — außerhalb der CR-Nacharbeit, als Lücke benannt |
+| L2 `resolveExportDir` Env-Override und Hostname-Traversal | **behoben**: `safeHostSegment()` plus Tests für `.`, `..` und führende Punkte |
+| L3 widersprüchliche Testzahlen in `CHANGES.md` | **behoben** (Runde 5): der überholte Compliance-Absatz ist an den Stand nach Runde 5 angeglichen |
+| L4 `[inbox]` trennt den `[mcp]`-Kommentar | **behoben** (Runde 5): `[inbox]` steht am Dateiende |
+| N1 ADR-Zähl- und Verweisfehler (B1–B4, Befundnummer, fehlende Route) | **behoben** (Runde 5) |
+| N2 mögliche Flakiness am UTC-Monatswechsel | **behoben** (Runde 5): der Test liest den Monat aus dem Bericht statt erneut aus der Uhr |
+
 **Zwei Korrekturen am Review, am Code nachgeprüft statt übernommen:**
 - H1 trägt wegen der liegenbleibenden Temp-Datei, **nicht** wegen `fsync` auf `O_RDONLY` — das ist unter
   Linux zulässig, und die Daten waren beim `close` von `writeFileSync` bereits geschrieben. Die Härtung
@@ -83,14 +108,14 @@ ohne Postfach — seit H3 ist das kein globaler Schreibvorgang mehr, der Zustand
 `messages` gesetzt, wie ein echter v3-Daemon es tat. Die Zusicherung selbst ist unverändert.
 
 **Suite nach der Nacharbeit:** 157 Dateien / 2253 Tests grün (vorher 156 / 2238), `tsc --noEmit` und
-`tsconfig.scripts.json` sauber, eslint ohne Fehler.
+`tsconfig.scripts.json` sauber, eslint ohne **neuen** Fehler (der vorbestehende `no-non-null-assertion` in `index.ts` bleibt).
 
 **Runde 2 steht aus** — läuft über denselben Weg, sobald CI zum neuen Kopf grün ist. Kein Merge: das ist
 Christians Gate (CONTRIBUTING.md Regel 4).
 
 ## CR-Nacharbeit (Runde 2, 2026-12-14 19:50 MEZ)
 
-Zweiter Lauf über den neuen Kopf, gleicher Weg (`agy --sandbox`, Gemini 4 Neon, zwei inline-Läufe).
+Zweiter Lauf über den neuen Kopf, gleicher Weg (`agy --sandbox`, Gemini 4 Neon) — **nur über den Implementierungsteil**; Tests und Doku kamen erst in Runde 5 wieder dran.
 **Runde 2: CHANGES REQUESTED — HIGH 1 / MEDIUM 3 / LOW 2 / NIT 0.** Die Nachprüfung bestätigte H1, H3 und
 M1 als behoben; H2, M2 und M3 nur als *teilweise* behoben. Der HIGH trifft meine eigene Behebung:
 
@@ -158,3 +183,37 @@ sauber, eslint auf den geänderten Dateien ohne neuen Fehler — der eine verble
 **Noch nicht geprüft:** Der Tests-und-Doku-Teil des Diffs war seit Runde 1 nicht mehr im Review (die
 Runden 2 bis 4 liefen aus Platzgründen nur über den Implementierungsteil). Dieser Teil läuft als
 Nächstes, bevor etwas als abgenommen gelten kann.
+
+## CR-Nacharbeit (Runde 5, 2026-12-14 20:50 MEZ)
+
+**Runde 5 ging erstmals seit Runde 1 wieder über Tests und Doku** (die Runden 2 bis 4 liefen aus
+Platzgründen nur über den Implementierungsteil): **CHANGES REQUESTED — HIGH 0 / MEDIUM 6 / LOW 4 / NIT 2.**
+Der Reviewer hat alle fünf nachträglich geänderten Erwartungen einzeln geprüft und jede als sachlich
+begründet eingestuft, keine als Abschwächung.
+
+| Befund Runde 5 | Behebung |
+|---|---|
+| **M** Drei H1-Regressionstests prüften an der Sache vorbei: der Fehlerfall scheiterte schon an `mkdirSync`, bevor eine Temp-Datei existierte (der `catch`-Aufräumpfad wurde nie betreten, die fehlerhafte Runde-1-Fassung wäre grün gewesen), und die „liegengebliebene" Temp-Datei hieß `.tmp-stale` statt `.tmp-<pid>` und hätte auch mit der alten Benennung nie kollidiert | Der Fehlerfall scheitert jetzt an der Gegenprobe **nach** dem Schreiben; die Altdatei trägt genau den Namen der fehlerhaften Fassung; der kaputte Zielordner ist ein eigener Fall |
+| **M** Die Runde-4-Nachbesserungen waren ungetestet (TOCTOU, Doppelzählung, Audit bei Skip und Leerlauf) | Vier neue Fälle, darunter ein Mehrmonatsexport, bei dem der Mount zwischen den Monaten wegbricht |
+| **M** Rundruf-Ausnahme, ein echtes `rejected` aus `store()` und die Namensprüfung bei `POST /api/agent/register` ohne Test | nachgerüstet — **und dabei kam heraus, dass der typgefilterte Rundruf nie funktioniert hat** (siehe unten) |
+| **M** Die ADR behauptete weiter, Altclients markierten Hausbriefkasten-Post global, und die Müllsammlung arbeite mit diesem Status — seit H3 schreiben sie in `(legacy)` | beide Stellen korrigiert |
+| **M** Die Runde-1-Tabelle in dieser Datei nannte nur 3 HIGH und 4 MEDIUM von HIGH 3 / MEDIUM 10 / LOW 8 / NIT 4; der Rest fehlte ohne Statusangabe | vollständige Liste mit Stand je Befund nachgetragen (oben), einschließlich der vier, die **offen** bleiben |
+| **M** Diese Datei behauptete für Runde 2 „zwei inline-Läufe" (= Implementierung und Tests+Doku), obwohl nur die Implementierung lief; in `CHANGES.md` stand der überholte 19:06-Compliance-Absatz („noch kein Review", 2238 Tests) unter den neueren Einträgen | beides korrigiert |
+| **LOW** v3→v4-Migrationstest ließ alle v4-Spalten stehen; der v4-Nachzugstest prüfte `moved_to_house_at` nicht | beide Tests entfernen jetzt wirklich alles, was v4 hinzufügt, und der Nachzugstest fährt anschließend einen Aufräumlauf |
+| **LOW** ADR: „zwei Spalten" für Schema v4 (es sind drei), „drei Blocker" über einer Tabelle mit vier, Rundruf als „Befund B3" (B3 ist der Altbestandsfilter), Punktverbot mit dem Exportpfad begründet (dort steht der Rechnername), fehlende Route `POST /api/inbox/cleanup` | alle korrigiert |
+| **LOW** `changes/` behauptete für Runde 1 „eslint ohne Fehler", während drei andere Stellen den vorbestehenden Fehler nennen | auf „ohne neuen Fehler" korrigiert |
+| **NIT** `[inbox]` trennte den `[mcp]`-Erklärkommentar von `[mcp]`; ein Test las den Monat zweimal aus der Uhr (Flakiness am UTC-Monatswechsel) | `[inbox]` steht am Dateiende; der Test liest den Monat aus dem Bericht |
+
+**Nebenbefund aus dem nachgerüsteten Test — ein echter Fehler dieser PR, nicht der Nacharbeit:** Der in
+ADR-005a Punkt 9 zugesagte typgefilterte Rundruf `…/agent/<typ>/instance/*` war **unerreichbar**.
+`normalizeAgentId()` weist `*` als Instanzkomponente ab, und der Aufruf liegt vor dem Rundruf-Zweig — jeder
+Rundruf endete mit HTTP 400 „invalid target SPIFFE-URI". `POST /api/inbox/send` schneidet `/instance/*`
+jetzt vor dem Normalisieren ab; zusätzlich meldet die Zustellliste den tatsächlichen Ausgang je Postfach
+statt pauschal `delivered`. Zwei Tests decken den Rundruf und die Typfilterung ab.
+
+**Suite:** 157 Dateien / 2271 Tests grün; Regressionsdatei 32 Fälle. `tsc` sauber.
+
+**Weiter offen (ausdrücklich nicht behoben, als Lücke benannt):** `isAddressedToSelf` mit fremder
+Trust-Domain und Präfix-Verwechslung, der Remote-Empfangspfad in `index.ts`, ein Aufräumlauf mit allen
+vier Standardfristen gleichzeitig, ein Export gegen ein schreibgeschütztes Verzeichnis, und die
+Heartbeat-Randfälle (`stop()`, Nebenläufigkeit, 404). **Runde 6 steht aus.** Kein Merge — Christians Gate.
