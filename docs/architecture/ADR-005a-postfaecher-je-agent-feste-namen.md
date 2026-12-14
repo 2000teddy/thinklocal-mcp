@@ -81,10 +81,15 @@ Der TH01-Bericht vom 18.11.2026 hat folgende Blocker am Code belegt (B1–B4; B5
     und ungelesene Nachrichten; `discover_peers` zeigt die Postfächer je Rechner **ohne** Zähler
     (`capabilities.mailboxes`, siehe Punkt 8 — ein Review-Befund hat den Widerspruch zu einer früheren
     Fassung dieses Punktes aufgedeckt).
-11b. **Nachtrag CR #375 Runde 5:** Der Rundruf aus Punkt 9 war **unerreichbar** — `normalizeAgentId()`
-    weist `*` als Instanzkomponente ab und lieferte HTTP 400, bevor der Rundruf-Zweig überhaupt lief.
-    `POST /api/inbox/send` schneidet `/instance/*` jetzt vor dem Normalisieren ab, und die Zustellliste
-    meldet den tatsächlichen Ausgang je Postfach statt pauschal `delivered`.
+11b. **Nachtrag CR #375 Runde 5/6:** Der Rundruf aus Punkt 9 war **unerreichbar** — `normalizeAgentId()`
+    weist `*` ab und lieferte HTTP 400, bevor der Rundruf-Zweig überhaupt lief. Für die Prüfung wird jetzt
+    eine Sonde mit Platzhaltern in **beiden** Slots gebaut (`instance` und, bei `agent/*`, auch der Typ);
+    daraus kommen Knoten-Kennung und gewünschter Agententyp. Dazu drei Festlegungen aus Runde 6: ein
+    Rundruf gilt **nur den Postfächern dieses Rechners** (fremde Knoten-Kennung → HTTP 400), er braucht die
+    lokale Agenten-Registry (fehlt sie → HTTP 501, kein Durchfallen in den Remote-Pfad), und jede
+    Zieladresse wird je Instanz mit deren eigenem Agententyp gebaut, damit auch eine kanonische
+    Knoten-Adresse (`node/<PeerID>/instance/*`) gültige Ziele ergibt. Die Zustellliste meldet den
+    tatsächlichen Ausgang je Postfach statt pauschal `delivered`.
 12. **Reservierte und ungültige Postfachnamen (CR #375):** `haus` ist der Anzeigename des Hausbriefkastens
     und als Postfachname gesperrt; `.`, `..` und führende Punkte ebenso, weil sie als Pfadsegment in die
     SPIFFE-URI eingehen würden (im Exportpfad steht nicht der Postfachname, sondern der Rechnername — den

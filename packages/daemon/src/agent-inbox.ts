@@ -44,7 +44,8 @@ const MAX_SUBJECT_LENGTH = 200;
  *                     order_nonce, verified_at, verify_verdict, trust_status, is_order) + order index
  *   v4 (ADR-005a):    adds `from_agent_instance` (Absender-Postfach), `moved_from_instance`
  *                     (Postfach, aus dem die Müllsammlung eine Nachricht in den Hausbriefkasten
- *                     verschoben hat), table `message_mailbox_state` (Gelesen-/Archiv-Status je
+ *                     verschoben hat), `moved_to_house_at` (Zeitpunkt dieser Rettung; ab da läuft
+ *                     die Archivfrist), table `message_mailbox_state` (Gelesen-/Archiv-Status je
  *                     Postfach für Hausbriefkasten-Zeilen, d. h. `to_agent_instance IS NULL`) and
  *                     table `mailboxes` (Postfach-Register: fest/flüchtig, zuletzt gesehen).
  *                     Rein additiv: ältere Daemon-Versionen lesen eine v4-DB unverändert

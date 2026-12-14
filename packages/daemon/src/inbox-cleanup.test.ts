@@ -113,15 +113,28 @@ describe('Schema', () => {
     inbox.touchMailbox('codex', 'fixed', 'codex');
     expect(inbox.listMailboxes().some((m) => m.mailbox === 'codex')).toBe(true);
     expect(put('codex').r.status).toBe('delivered');
-    // Der Aufräumlauf greift auf `moved_to_house_at` zu und darf nicht an der Spalte scheitern.
+    // CR #375 Runde 6: die Spalten wirklich nachweisen …
+    const probe = new Database(join(dir, 'inbox', 'inbox.db'), { readonly: true });
+    const cols = new Set((probe.pragma('table_info(messages)') as Array<{ name: string }>).map((c) => c.name));
+    probe.close();
+    expect(cols.has('moved_from_instance')).toBe(true);
+    expect(cols.has('moved_to_house_at')).toBe(true);
+    // … und die Schritte einschalten, die sie im SQL ansprechen (Runde 5 hatte genau die
+    // beiden auf 0 gesetzt, womit der Test an der Spalte vorbeilief).
+    const h = put(null);
+    inbox.touchMailbox('weg-aabbccdd', 'ephemeral', 'codex');
     const report = inbox.maintenance({
       apply: true,
-      ephemeralGraceMs: 0,
+      ephemeralGraceMs: 1,
       readArchiveMs: 0,
-      houseArchiveMs: 0,
+      houseArchiveMs: 90 * DAY,
       exportAfterMs: 365 * 24 * 3_600_000,
+      now: Date.now() + 91 * DAY,
+      isOnline: () => false,
     });
     expect(report.applied).toBe(true);
+    expect(report.dissolved_mailboxes).toContain('weg-aabbccdd');
+    expect(inbox.findByMessageId(h.id)?.archived).toBe(1);
   });
 });
 
@@ -134,6 +147,17 @@ describe('Archivieren', () => {
     expect(r.steps).toEqual([{ step: 'archive_read', mailbox: 'codex', count: 1, bytes: 1 }]);
     expect(inbox.findByMessageId(a.id)?.archived).toBe(1);
     expect(inbox.findByMessageId(b.id)?.archived).toBe(0);
+  });
+
+  it('Hauspost, die EIN Postfach gelesen hat, faellt nicht unter archive_read', () => {
+    // CR #375 Runde 6: `archive_read` arbeitet mit dem globalen `read_at`. Eine Markierung
+    // je Postfach darf die Nachricht den anderen Postfächern nicht nach 30 Tagen wegnehmen.
+    const h = put(null);
+    inbox.markRead(h.id, 'codex');
+    const r = inbox.maintenance({ ...OFF, apply: true, readArchiveMs: 30 * DAY, houseArchiveMs: 90 * DAY, now: Date.now() + 31 * DAY });
+    expect(r.steps).toEqual([]);
+    expect(inbox.findByMessageId(h.id)?.archived).toBe(0);
+    expect(inbox.list({ forInstance: 'claude-code' })).toHaveLength(1);
   });
 
   it('Hausbriefkasten: nach Frist ungelesen → Archiv; vor Frist nichts', () => {
@@ -163,15 +187,17 @@ describe('Export aufs NAS', () => {
     const audit: string[] = [];
     const later = Date.now() + 400 * DAY;
 
+    const month = String(inbox.findByMessageId(a.id)?.received_at).slice(0, 7);
     const preview = runInboxCleanup({ inbox, config: cfg, hostname: 'm6', exportDir: out, now: later, audit: (d) => audit.push(d) }, false);
     expect(preview.steps).toEqual([{ step: 'export_archive', mailbox: 'codex', count: 1, bytes: 3 }]);
     expect(audit).toEqual([]); // Vorschau schreibt kein Audit
     expect(inbox.findByMessageId(a.id)).toBeDefined();
 
     const done = runInboxCleanup({ inbox, config: cfg, hostname: 'm6', exportDir: out, now: later, audit: (d) => audit.push(d) }, true);
-    // CR #375 Runde 5 (NIT aus Runde 1): nicht erneut `new Date()` lesen — laeuft der Test
-    // ueber 00:00 UTC am Monatsende, weichen erzeugter Dateiname und Erwartung auseinander.
-    const month = String(done.exported_files[0]?.month);
+    // CR #375 Runde 6: der Monat kommt aus dem Eingang der Nachricht, nicht aus dem Ergebnis
+    // des getesteten Codes (das waere tautologisch) und nicht erneut aus der Uhr (Flakiness
+    // am UTC-Monatswechsel, NIT aus Runde 1).
+    expect(month).toMatch(/^\d{4}-\d{2}$/);
     expect(done.exported_files).toEqual([{ month, file: join(out, `${month}.jsonl.gz`), count: 1 }]);
     const lines = gunzipSync(readFileSync(join(out, `${month}.jsonl.gz`))).toString('utf-8').trim().split('\n');
     expect(JSON.parse(lines[0] ?? '{}')).toMatchObject({ message_id: a.id, body: 'alt', to_agent_instance: 'codex' });

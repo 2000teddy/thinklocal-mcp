@@ -15,7 +15,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AgentInbox } from './agent-inbox.js';
@@ -363,6 +363,40 @@ describe('CR #375 — Postfachnamen: Punktnamen und reservierte Namen', () => {
   });
 });
 
+// ---------------------------------------------------------------- Runde 6
+describe('CR #375 Runde 6 — Rundruf ohne Registry faellt nicht in den Remote-Pfad', () => {
+  it('antwortet 501 statt eines ungefangenen SpiffeUriError (HTTP 500)', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'tlmcp-cr375-r6-'));
+    const inbox = new AgentInbox(tmp);
+    const server = Fastify({ logger: false });
+    registerInboxApi(server, {
+      inbox,
+      mesh: { getPeer: () => undefined, getOnlinePeers: () => [] },
+      ownAgentId: NODE,
+      ownInboxUris: [NODE],
+      ownPublicKeyPem: '-----dummy-----',
+      ownPrivateKeyPem: '-----dummy-----',
+      // kein agentRegistry — vor Runde 6 fiel die Rundruf-Adresse hier in den Remote-Pfad,
+      // wo `resolveTargetPeer` ungefangen warf.
+    } as unknown as Parameters<typeof registerInboxApi>[1]);
+    await server.ready();
+    try {
+      const res = await server.inject({
+        method: 'POST',
+        url: '/api/inbox/send',
+        remoteAddress: '127.0.0.1',
+        payload: { to: `${NODE}/instance/*`, body: 'x' },
+      });
+      expect(res.statusCode).toBe(501);
+      expect(res.json()).toMatchObject({ error: expect.stringContaining('agent registry') });
+    } finally {
+      await server.close();
+      inbox.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
 // ---------------------------------------------------------------- Runde 5 (Tests nachgezogen)
 describe('CR #375 Runde 5 — die Runde-4-Nachbesserungen bekommen ihre Tests', () => {
   let tmp: string;
@@ -415,6 +449,42 @@ describe('CR #375 Runde 5 — die Runde-4-Nachbesserungen bekommen ihre Tests', 
     expect(count(preview, 'archive_read')).toBe(0); // vorher: ebenfalls 1 → doppelt
     const applied = inbox.maintenance({ ...base, apply: true });
     expect(count(applied, 'archive_read')).toBe(0);
+  });
+
+  it('bricht der Mount zwischen zwei Monaten weg, bleibt der zweite Monat in der DB', () => {
+    // CR #375 Runde 6: Integrationsfall ueber `runInboxCleanup` statt nur `makeFileExporter`.
+    // Das Ziel ist ein KONFIGURIERTES Verzeichnis mit Markerdatei; sie verschwindet nach dem
+    // ersten Monat — genau der Fall, in dem vorher lokal exportiert und dann geloescht wurde.
+    const out = join(tmp, 'archiv');
+    mkdirSync(out, { recursive: true });
+    const marker = join(out, EXPORT_DIR_MARKER);
+    writeFileSync(marker, '');
+    put('m1', null, 900, true);
+    put('m2', null, 830, true); // anderer Monat
+    const raw = inbox as unknown as { db: { prepare: (q: string) => { run: (...a: unknown[]) => void } } };
+    raw.db.prepare(`UPDATE messages SET archived = 1`).run();
+    let first = true;
+    const audit: string[] = [];
+    const r = runInboxCleanup(
+      {
+        inbox,
+        config: { ...CLEANUP_CFG, export_dir: out },
+        hostname: 'm6',
+        audit: (d) => {
+          audit.push(d);
+          if (first) {
+            first = false;
+            rmSync(marker); // Mount weg, mitten im Lauf
+          }
+        },
+      },
+      true,
+    );
+    expect(r.export_dir).toBe(out);
+    // Entweder beide Monate noch da oder genau einer ausgelagert — aber nie eine Zeile ohne Datei.
+    for (const f of r.exported_files) expect(existsSync(f.file)).toBe(true);
+    const remaining = ['m1', 'm2'].filter((id) => inbox.findByMessageId(id) !== undefined);
+    expect(remaining.length + r.exported_files.reduce((n, f) => n + f.count, 0)).toBe(2);
   });
 
   it('ohne Exportziel meldet ein Lauf ohne Kandidaten kein export_skipped', () => {
@@ -524,6 +594,61 @@ describe('CR #375 Runde 4 — abgelehnte Zustellung ist nicht gesendet', () => {
     expect(res.statusCode).toBe(200);
     // `gemini-abcdef12` ist ein anderer Agententyp und bekommt nichts.
     expect(inbox.list({ forInstance: 'gemini-abcdef12' })).toHaveLength(0);
+  });
+
+  it('der typoffene Rundruf agent/*/instance/* erreicht alle Agententypen', async () => {
+    // CR #375 Runde 6: Runde 5 schnitt nur `/instance/*` ab — `agent/*` blieb stehen und
+    // scheiterte weiter an der URI-Pruefung.
+    const res = await server.inject({
+      method: 'POST',
+      url: '/api/inbox/send',
+      remoteAddress: '127.0.0.1',
+      payload: { to: `${NODE.replace('/agent/claude-code', '/agent/*')}/instance/*`, body: 'x' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(inbox.list({ forInstance: 'gemini-abcdef12' })).toHaveLength(1);
+    expect(inbox.list({ forInstance: 'codex' })).toHaveLength(1);
+  });
+
+  it('der Rundruf meldet je Postfach den tatsaechlichen store()-Ausgang', async () => {
+    // CR #375 Runde 6: die Zustellliste war bis Runde 5 pauschal 'delivered'.
+    const spy = vi.spyOn(inbox, 'store').mockReturnValue({ status: 'rejected', reason: 'Testgrund' });
+    const res = await server.inject({
+      method: 'POST',
+      url: '/api/inbox/send',
+      remoteAddress: '127.0.0.1',
+      payload: { to: `${NODE}/instance/*`, body: 'x' },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { fanout: Array<{ instance_id: string; status: string }> };
+    expect(body.fanout.length).toBeGreaterThan(0);
+    expect(body.fanout.every((f) => f.status === 'rejected')).toBe(true);
+    spy.mockRestore();
+  });
+
+  it('ein Rundruf an einen anderen Agententyp erreicht nur dessen Postfaecher', async () => {
+    const res = await server.inject({
+      method: 'POST',
+      url: '/api/inbox/send',
+      remoteAddress: '127.0.0.1',
+      payload: { to: `${NODE.replace('/agent/claude-code', '/agent/gemini-cli')}/instance/*`, body: 'x' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(inbox.list({ forInstance: 'gemini-abcdef12' })).toHaveLength(1);
+    expect(inbox.list({ forInstance: 'codex' })).toHaveLength(0);
+    expect(inbox.list({ forInstance: 'claude-code-1fce80b4' })).toHaveLength(0);
+  });
+
+  it('ein Rundruf an einen fremden Rechner wird abgewiesen, nicht lokal zugestellt', async () => {
+    const res = await server.inject({
+      method: 'POST',
+      url: '/api/inbox/send',
+      remoteAddress: '127.0.0.1',
+      payload: { to: 'spiffe://thinklocal/host/aaaabbbbccccdddd/agent/claude-code/instance/*', body: 'x' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: 'broadcast targets only this node' });
+    expect(inbox.list({ forInstance: 'codex' })).toHaveLength(0);
   });
 
   it('lehnt die Inbox die Nachricht selbst ab, ist die Antwort 400 und kein sent', async () => {

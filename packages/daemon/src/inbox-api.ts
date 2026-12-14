@@ -207,7 +207,7 @@ function requireLocal(request: FastifyRequest, reply: FastifyReply): boolean {
  * Postfach-Validierung kein Teilbereich der URI-Validierung mehr.
  */
 function assertMailboxSubsetOfSpiffe(): void {
-  for (const probe of ['a', 'codex', 'claude-code-1fce80b4', 'a.b', 'x_1'.replace('_', '-'), 'A-0.9']) {
+  for (const probe of ['a', 'codex', 'claude-code-1fce80b4', 'a.b', 'x_1', 'A-0.9']) {
     if (isValidMailboxName(probe) && !SPIFFE_COMPONENT_REGEX.test(probe)) {
       throw new Error(`mailbox regex drifted from SPIFFE component regex: ${probe}`);
     }
@@ -301,24 +301,45 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     }
     let target = body.to;
     let normalizedTo: string;
+    // CR #375 Runde 6: Eine Rundruf-Adresse ist KEINE gültige SPIFFE-URI — weder `*` als
+    // Instanz noch `*` als Agententyp passt auf `SPIFFE_COMPONENT_REGEX`. Für die Prüfung
+    // wird deshalb eine Sonde mit Platzhaltern gebaut; aus ihr kommen Knoten-Kennung und
+    // gewünschter Agententyp. Runde 5 hatte nur das `/instance/*` abgeschnitten, womit
+    // `…/agent/*/instance/*` weiter an HTTP 400 scheiterte und eine Rundruf-Adresse ohne
+    // `agentRegistry` in den Remote-Pfad durchfiel (dort warf `resolveTargetPeer`
+    // ungefangen → HTTP 500).
+    const isBroadcast = body.to.endsWith('/instance/*');
+    let broadcastProbe = '';
+    let broadcastWantedType: string | undefined;
     try {
       if (body.to_agent !== undefined) {
-        if (body.to.endsWith('/instance/*')) {
+        if (isBroadcast) {
           return reply.code(400).send({ error: 'to_agent cannot be combined with a broadcast target' });
         }
         target = buildMailboxUri(body.to, body.to_agent);
       }
-      // CR #375 Runde 5: Beim Rundruf zuerst das `*` abschneiden. `normalizeAgentId` weist
-      // `*` als Instanzkomponente ab — der Broadcast-Zweig weiter unten war damit für jede
-      // 4-komponentige Zieladresse unerreichbar (Befund B3 lief ins Leere, HTTP 400
-      // "invalid target SPIFFE-URI"). `normalizedTo` ist danach genau der Rechnerteil, den
-      // die Rundruf-Schleife ohnehin wieder mit `/instance/<id>` zusammensetzt.
-      normalizedTo = normalizeAgentId(
-        target.endsWith('/instance/*') ? target.slice(0, -'/instance/*'.length) : target,
-      );
+      if (isBroadcast) {
+        broadcastProbe = body.to.replace(/\/instance\/\*$/, '/instance/x').replace(/\/agent\/\*\//, '/agent/x/');
+        const parsed = parseSpiffeUri(broadcastProbe);
+        broadcastWantedType =
+          parsed.kind === 'host' && !body.to.includes('/agent/*/') ? parsed.agentType : undefined;
+        normalizedTo = normalizeAgentId(broadcastProbe);
+      } else {
+        normalizedTo = normalizeAgentId(target);
+      }
     } catch (err) {
       const msg = err instanceof SpiffeUriError ? err.message : String(err);
       return reply.code(400).send({ error: `invalid target SPIFFE-URI: ${msg}` });
+    }
+    if (isBroadcast) {
+      // Ein Rundruf gilt nur den Postfächern DIESES Rechners; eine fremde Knoten-Kennung
+      // wurde sonst still lokal zugestellt und als Erfolg gemeldet.
+      if (!isAddressedToSelf(broadcastProbe, ownUris)) {
+        return reply.code(400).send({ error: 'broadcast targets only this node' });
+      }
+      if (!agentRegistry) {
+        return reply.code(501).send({ error: 'broadcast requires the local agent registry' });
+      }
     }
     // CR #375 Runde 4: Auch eine direkt in `to` übergebene 4-Komponenten-Adresse muss einen
     // gültigen Postfachnamen tragen. Bisher prüfte nur `to_agent`; `…/instance/haus` oder
@@ -354,25 +375,22 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     };
 
     // ---- BROADCAST PATH ----
-    if (body.to.endsWith('/instance/*') && agentRegistry) {
+    if (isBroadcast && agentRegistry) {
       // ADR-005a (Hermes-Befund B3 vom 18.11.): nur Instanzen des adressierten
       // Agententyps; `agent/*/instance/*` erreicht alle.
-      let wantedType: string | undefined;
-      try {
-        const parsedTarget = parseSpiffeUri(body.to.replace(/\/instance\/\*$/, '/instance/x'));
-        wantedType = parsedTarget.kind === 'host' && parsedTarget.agentType !== '*' ? parsedTarget.agentType : undefined;
-      } catch {
-        wantedType = undefined;
-      }
+      const wantedType = broadcastWantedType;
       const instances = agentRegistry
         .list()
         .filter((inst) => wantedType === undefined || inst.agentType === wantedType);
       const results: Array<{ instance_id: string; status: string }> = [];
       for (const inst of instances) {
+        // CR #375 Runde 6: je Instanz eine GÜLTIGE Adresse bauen. `${normalizedTo}/instance/<id>`
+        // ergab bei einer kanonischen Knoten-URI (`node/<PeerID>`) eine Adresse ohne
+        // Agententyp, die `store()` nicht einordnen kann.
         const targetPayload: AgentMessagePayload = {
           ...payload,
           message_id: randomUUID(),
-          to: `${normalizedTo}/instance/${inst.instanceId}`,
+          to: buildMailboxUri(broadcastProbe, inst.instanceId, inst.agentType),
         };
         // CR #375 Runde 5: den tatsaechlichen Ausgang melden statt pauschal 'delivered'.
         const r = inbox.store(ownAgentId, targetPayload);

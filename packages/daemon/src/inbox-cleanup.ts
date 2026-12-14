@@ -188,7 +188,9 @@ export function runInboxCleanup(deps: CleanupDeps, apply: boolean): MaintenanceR
     const movedSteps = report.steps.filter((st) => st.step !== 'export_archive');
     const exportedCount = report.exported_files.reduce((n, f) => n + f.count, 0);
     const moved = movedSteps.reduce((n, st) => n + st.count, 0) + exportedCount;
-    deps.audit(`lauf: ${report.steps.length} Schritt(e), ${moved} Nachricht(en)`);
+    // CR #375 Runde 6: auch die SCHRITTZAHL darf uebersprungene Exportkandidaten nicht
+    // mitzaehlen, sonst steht `2 Schritt(e), 0 Nachricht(en)` im Audit.
+    deps.audit(`lauf: ${movedSteps.length + report.exported_files.length} Schritt(e), ${moved} Nachricht(en)`);
     const byStep = new Map<string, string[]>();
     for (const st of movedSteps) {
       byStep.set(st.step, [...(byStep.get(st.step) ?? []), `${st.mailbox}→${st.target ?? 'archiv'}: ${st.count}`]);

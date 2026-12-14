@@ -52,10 +52,16 @@ ebenfalls. Beim Nachrüsten des Rundruf-Tests kam heraus, dass der typgefilterte
 bevor der Rundruf-Zweig lief. Behoben, dazu die Doku-Befunde (Altclient-Verhalten in der ADR, Spaltenzahl
 v4, Befundnummern, `[inbox]`-Platzierung) und eine vollständige Offenlegung der Runde-1-Befunde in
 `changes/`.
-**Compliance** (Stand 2026-12-14 20:50, nachgeführt): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️
+**Runde 6** (vier Teile; Teil 2 — der Inbox-Kern — **APPROVE**, Teil 1 und 3 CHANGES REQUESTED, zusammen
+HIGH 0 / MEDIUM 5 / LOW 5 / NIT 2) traf erneut die Nacharbeit: der Rundruf-Fix aus Runde 5 war
+unvollständig (`…/agent/*/instance/*` blieb unerreichbar) und hatte drei neue Löcher geöffnet — ein
+Rundruf an einen fremden Rechner wurde still lokal zugestellt, eine kanonische Knoten-URI baute
+Zieladressen ohne Agententyp, und ohne lokale Registry endete er in HTTP 500 statt 400. Alles behoben und
+mit Tests belegt; dazu drei zu lasche Tests der Vorrunde geschärft. Tests: 2278 grün (38 Regressionstests).
+**Compliance** (Stand 2026-12-14 21:30, nachgeführt): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️
 (`pal:consensus` PATH-gesperrt, Ersatz: ADR-005a, begleitend zum Code entstanden), CG n/a, TS ✅
-(157 Dateien / 2271 Tests lokal grün, `tsc --noEmit` sauber), **CR ⏳** (fünf Runden gelaufen, die sechste
-steht aus — jede Runde fand noch etwas), PC ⚠️ (`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen,
+(157 Dateien / 2278 Tests lokal grün, `tsc --noEmit` sauber), **CR ⏳** (sechs Runden gelaufen, ein
+Bestätigungslauf über den eingefrorenen Kopf steht aus — jede Runde fand noch etwas), PC ⚠️ (`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen,
 Secret-Scan ohne Treffer), DO ✅. Die anfangs fehlende Zeile hatte das Gate „Check COMPLIANCE-TABLE.md
 updated“ (`ci.yml:105–117`) auf FAILURE und PR #375 auf `BLOCKED` gehalten; das Gate ist seit `494b3e3`
 grün, der PR bleibt mangels Review blockiert. **Kein** Merge, **kein** Rollout.

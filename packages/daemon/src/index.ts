@@ -1263,7 +1263,9 @@ async function main(): Promise<void> {
     const tick = (): void => {
       try {
         const r = runInboxCleanupNow(true);
-        if (r.steps.length > 0 || r.export_skipped) {
+        // CR #375 Runde 6: auch ein Lauf, der nur leere fluechtige Postfaecher aufloest,
+        // bekommt seine Zeile — `steps` bleibt dabei leer.
+        if (r.steps.length > 0 || r.dissolved_mailboxes.length > 0 || r.export_skipped) {
           log.info(
             { steps: r.steps.length, dissolved: r.dissolved_mailboxes.length, exported: r.exported_files.length, export_skipped: r.export_skipped },
             '[inbox-cleanup] Aufräumlauf',

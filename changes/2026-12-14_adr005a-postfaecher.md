@@ -217,3 +217,44 @@ statt pauschal `delivered`. Zwei Tests decken den Rundruf und die Typfilterung a
 Trust-Domain und Präfix-Verwechslung, der Remote-Empfangspfad in `index.ts`, ein Aufräumlauf mit allen
 vier Standardfristen gleichzeitig, ein Export gegen ein schreibgeschütztes Verzeichnis, und die
 Heartbeat-Randfälle (`stop()`, Nebenläufigkeit, 404). **Runde 6 steht aus.** Kein Merge — Christians Gate.
+
+## CR-Nacharbeit (Runde 6, 2026-12-14 21:30 MEZ)
+
+**Runde 6 lief in vier Teilen** (Implementierung gesplittet, Tests, Doku), weil der Diff inzwischen 234 KB
+misst und ein einzelnes Argument unter Linux auf 128 KB begrenzt ist.
+
+| Teil | Urteil | Zahlen |
+|---|---|---|
+| 1 — API, Aufräumen, URI-Validierung, Heartbeat, MCP-Schema | CHANGES REQUESTED | HIGH 0 / MEDIUM 2 / LOW 1 / NIT 2 |
+| 2 — Inbox-Kern (Schema v4, Sichten, `maintenance`), Daemon-Verdrahtung | **APPROVE** | HIGH 0 / MEDIUM 0 / LOW 1 / NIT 1 |
+| 3 — Tests | CHANGES REQUESTED | HIGH 0 / MEDIUM 3 / LOW 3 / NIT 0 |
+
+**Beide MEDIUM aus Teil 1 trafen meinen Rundruf-Fix aus Runde 5 — er war unvollständig und hat dabei
+einen neuen Fehler geöffnet:**
+
+| Befund | Behebung |
+|---|---|
+| **M** `…/agent/*/instance/*` (Rundruf über alle Agententypen, in der ADR ausdrücklich zugesagt) blieb unerreichbar: Runde 5 schnitt nur `/instance/*` ab, das `*` im Typ-Slot scheiterte weiter an der URI-Prüfung | Für die Prüfung wird jetzt eine Sonde mit Platzhaltern in **beiden** Slots gebaut; der gewünschte Typ kommt aus ihr |
+| **M** Drei neue Löcher durch das Abschneiden in Runde 5: ein Rundruf an einen **fremden** Rechner wurde still an die lokalen Postfächer zugestellt und als Erfolg gemeldet; `node/<PeerID>/instance/*` baute ungültige Zieladressen ohne Agententyp; und **ohne** `agentRegistry` fiel die Rundruf-Adresse in den Remote-Pfad, wo `resolveTargetPeer` ungefangen warf (**HTTP 500 statt 400 — das hatte Runde 5 eingeführt**) | `isAddressedToSelf` auf der Sonde (sonst 400 „broadcast targets only this node"), fehlende Registry ergibt 501 statt Durchfallen, und jede Zieladresse wird mit `buildMailboxUri(..., inst.agentType)` gebaut |
+| **LOW** Die Audit-Summenzeile filterte Exportkandidaten aus der Nachrichtenzahl, nicht aber aus der Schrittzahl (`2 Schritt(e), 0 Nachricht(en)`) | beide Zahlen aus derselben Menge |
+| **LOW** (Teil 2) Ein Lauf, der nur **leere** flüchtige Postfächer auflöst, schrieb keine Logzeile, weil `steps` dabei leer bleibt | Bedingung um `dissolved_mailboxes` erweitert |
+| **NIT** `assertMailboxSubsetOfSpiffe()` prüfte wegen `'x_1'.replace('_', '-')` keinen Unterstrich; `read_inbox` meldete `view: 'own+house'` auch bei `include_house: false`; der v4-Kommentar nannte zwei von drei Spalten | alle drei korrigiert |
+
+**Teil 3 (Tests) — die Nacharbeit der Runde 5 war an drei Stellen selbst zu lasch:**
+
+| Befund | Behebung |
+|---|---|
+| **M** Der in Runde 5 ergänzte v4-Nachzugstest schaltete genau die beiden Schritte ab (`dissolve_ephemeral`, `archive_house`), die die nachgezogenen Spalten im SQL ansprechen | Schritte eingeschaltet, Spalten zusätzlich per `PRAGMA table_info` nachgewiesen |
+| **M** Der Runde-5-Fix „Zustellliste meldet `store()`-Status" war ungetestet, und beide Rundruf-Tests benutzten den eigenen Agententyp | Test mit gemocktem `rejected` über die ganze Zustellliste, plus ein Rundruf an einen **anderen** Typ, der die übrigen Postfächer nachweislich ausblendet |
+| **M** Der TOCTOU-Test prüfte nur, dass `makeFileExporter` einen übergebenen Rückruf auswertet — nicht, dass `runInboxCleanup` überhaupt eine echte Erreichbarkeitsprüfung verdrahtet | Integrationsfall: konfiguriertes Ziel mit Markerdatei, die mitten im Lauf verschwindet; geprüft wird, dass keine Datenbankzeile ohne zugehörige Datei verschwindet |
+| **LOW** `const month = String(done.exported_files[0]?.month)` war tautologisch (der Wert kam aus dem geprüften Code) | Monat kommt aus `received_at` der Nachricht, zusätzlich Formatprüfung |
+| **LOW** Der v3→v4-Test prüfte nach dem Öffnen nur `user_version`, nicht die Wiederanlage der drei Spalten | `PRAGMA table_info` ergänzt |
+| **LOW** Hauspost, die **ein** Postfach gelesen hat, war nicht gegen vorzeitiges `archive_read` getestet | Fall ergänzt: nach 31 Tagen unarchiviert und für andere Postfächer weiter sichtbar |
+
+**Offenlegung zum Ablauf:** Die Befunde der Teile 1 bis 3 wurden noch innerhalb der Runde behoben, also
+hat sich der Diff während der Runde geändert. Teil 2 (Inbox-Kern) hat den Stand vor diesen Änderungen mit
+**APPROVE** bewertet; die Teile 1 und 3 bewerten einen Stand, der inzwischen nachgebessert ist. Ein
+abschließender Bestätigungslauf über den eingefrorenen Kopf steht deshalb noch aus — das ist der ehrliche
+Stand, keine Abnahme.
+
+**Suite:** 157 Dateien / 2278 Tests grün; Regressionsdatei 38 Fälle. `tsc` sauber.

@@ -235,7 +235,7 @@ server.tool(
     if (include_archived) params.push('include_archived=true');
     const path = '/api/inbox' + (params.length ? `?${params.join('&')}` : '');
     const data = (await fetchDaemon(path)) as Record<string, unknown>;
-    const out = { my_mailbox: MAILBOX, view: all_mailboxes ? 'all_mailboxes' : 'own+house', ...data };
+    const out = { my_mailbox: MAILBOX, view: all_mailboxes ? 'all_mailboxes' : include_house === false ? 'own' : 'own+house', ...data };
     return { content: [{ type: 'text' as const, text: JSON.stringify(out, null, 2) }] };
   },
 );

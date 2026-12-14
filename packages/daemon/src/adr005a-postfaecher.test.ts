@@ -271,7 +271,12 @@ describe('ADR-005a Schema v4', () => {
     try {
       const probe = new Database(dbPath, { readonly: true });
       expect(probe.pragma('user_version', { simple: true })).toBe(4);
+      // CR #375 Runde 6: die drei v4-Spalten wirklich nachweisen, nicht nur die Version.
+      const cols = new Set((probe.pragma('table_info(messages)') as Array<{ name: string }>).map((c) => c.name));
       probe.close();
+      for (const col of ['from_agent_instance', 'moved_from_instance', 'moved_to_house_at']) {
+        expect(cols.has(col), col).toBe(true);
+      }
       const claude = inbox.list({ forInstance: 'claude-code' });
       expect(claude.map((m) => m.message_id).sort()).toEqual(['alt-gelesen', 'alt-ungelesen']);
       expect(inbox.unreadCount({ forInstance: 'claude-code' })).toBe(1);
