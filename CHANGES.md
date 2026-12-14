@@ -71,6 +71,28 @@ hat im Bestätigungslauf APPROVE, ein Lauf über die Nacharbeit der Runde 7 steh
 Secret-Scan ohne Treffer), DO ✅. Die anfangs fehlende Zeile hatte das Gate „Check COMPLIANCE-TABLE.md
 updated“ (`ci.yml:105–117`) auf FAILURE und PR #375 auf `BLOCKED` gehalten; das Gate ist seit `494b3e3`
 grün, der PR bleibt mangels Review blockiert. **Kein** Merge, **kein** Rollout.
+## [Unreleased] — 2026-12-14 23:52
+
+### fix(security): Keychain-Fehler loggen die Vault-Passphrase nicht mehr (2026-12-14 23:52)
+PR #376, Branch `agent/claude-code/keychain-passphrase-nicht-loggen`, Basis `main` @ `e8870bd`.
+**Befund:** `MacOSKeychain.set()` loggte bei einem Fehlschlag das execFileSync-Fehlerobjekt. Darin
+standen `message`, `stack`, `cmd` und `spawnargs` mit `-w <passphrase>`. Auf dem MacBook landete die
+Passphrase so seit 17.05.2026 in 187 266 Logzeilen, auf dem M6 seit 18.11.2026 in 10 (Exit-Code 195 =
+OSStatus −61). TH01 hat 0 Treffer, weil Linux den Wert schon per stdin übergab.
+**Fix:**
+- Geloggt wird nur noch `{ account, code }` mit „Keychain: Schlüsselbund-Speicherung fehlgeschlagen“.
+- macOS übergibt den Wert hex-kodiert per stdin an `security -i` statt in argv. Gemessen: `-w` ohne
+  Wert liest bei vorhandenem Terminal von `/dev/tty` und kürzt auf 128 Zeichen.
+- Nicht-leeres stderr gilt als Fehler, weil `security -i` ohne Terminal auch bei Fehlern Exit 0 liefert.
+- Gegenprobe nach dem Schreiben; kein `delete` mehr vor `add`; Konto-Name und Wert werden geprüft.
+- `vault-passphrase.ts` ist unverändert.
+**Tests:** neue `keychain.test.ts` (26 Fälle, echter pino-Logger, Prüfstand belegt das alte Leck).
+Daemon-Suite 154 Dateien / 2225 Tests grün, `tsc` 0, `eslint` 0. Live-Probe mit dem echten Schlüsselbund
+mit und ohne Terminal bestanden.
+**CR:** `agy --sandbox` (Gemini) in drei Runden: 0/1/4/4/1 → 0/0/1/3/2 → APPROVE 0/0/0/0/1.
+**Nicht enthalten:** Passphrasenwechsel, Log-Bereinigung und Ursachenklärung −61; dafür gibt es einen
+eigenen Plan mit Christians OK. Kein Deploy, kein Neustart.
+Details: `changes/2026-12-14_keychain-passphrase-nicht-loggen.md`.
 
 ## [Unreleased] — 2026-11-18 14:35
 
