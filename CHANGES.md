@@ -36,7 +36,11 @@ ersetzt; `resolveMailbox`, das Zod-Schema und `AgentInbox.store()` nutzen diesel
 **Runde 3** (HIGH 0 / MEDIUM 3 / LOW 3 / NIT 2) traf erneut die Nacharbeit: die Pfad-Heuristik für
 `export_dir` ist durch die Markerdatei `.thinklocal-archiv` im Zielordner ersetzt, das Auslagern läuft vor
 den Archivschritten (Vorschau und Ausführung stimmen überein), und eine Zieladresse mit ungültiger
-Instanz wird abgelehnt statt still umgeleitet. Tests: 2260 grün (22 Regressionstests).
+Instanz wird abgelehnt statt still umgeleitet.
+**Runde 4** (HIGH 0 / MEDIUM 1 / LOW 3 / NIT 1): eine von der Inbox abgelehnte Zustellung wird nicht mehr
+als `sent` quittiert, die Zieladresse wird vor dem Senden geprüft, die Vorschau zählt nicht doppelt, das
+Audit nennt nur tatsächlich ausgelagerte Nachrichten, und `makeFileExporter` prüft die Erreichbarkeit vor
+jedem Schreibvorgang. Tests: 2262 grün (24 Regressionstests).
 **Kein** Rollout, **kein** Daemon-Neustart.
 Details: `docs/architecture/ADR-005a-postfaecher-je-agent-feste-namen.md`, `changes/2026-12-14_adr005a-postfaecher.md`.
 **Compliance** (nachgetragen 2026-12-14 19:06): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️ (`pal:consensus`

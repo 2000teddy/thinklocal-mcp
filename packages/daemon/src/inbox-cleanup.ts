@@ -89,9 +89,20 @@ function rowToJson(row: InboxMessage): Record<string, unknown> {
  * `<JJJJ-MM>__<Zeitstempel>.jsonl.gz`), atomar über Temp-Datei + fsync + rename, liest die
  * Datei zurück und prüft, dass alle message_ids enthalten sind. Wirft bei jedem Fehler.
  */
-export function makeFileExporter(dir: string, nowIso: () => string = () => new Date().toISOString()) {
+export function makeFileExporter(
+  dir: string,
+  nowIso: () => string = () => new Date().toISOString(),
+  /**
+   * CR #375 Runde 4: Wird unmittelbar vor jedem Schreibvorgang erneut gefragt. Bricht ein
+   * Mount zwischen `resolveExportDir()` und dem Export weg — oder zwischen zwei Monaten
+   * eines Mehrmonatslaufs —, legte `mkdirSync(..., { recursive: true })` den Pfad sonst
+   * lokal neu an, die Gegenprobe gelang lokal und die Datenbankzeilen wurden entfernt.
+   */
+  stillReachable: () => boolean = () => true,
+) {
   return (month: string, rows: InboxMessage[], states: Array<Record<string, unknown>>): string => {
     if (!/^\d{4}-\d{2}$/.test(month)) throw new Error(`ungültiger Monat: ${month}`);
+    if (!stillReachable()) throw new Error(`Exportziel nicht mehr erreichbar: ${dir}`);
     mkdirSync(dir, { recursive: true });
     const statesById = new Map<string, Array<Record<string, unknown>>>();
     for (const st of states) {
@@ -161,20 +172,28 @@ export function runInboxCleanup(deps: CleanupDeps, apply: boolean): MaintenanceR
     houseArchiveMs: deps.config.house_archive_days * DAY,
     exportAfterMs: deps.config.export_after_days * DAY,
     isOnline: deps.isOnline,
-    exporter: exportDir ? makeFileExporter(exportDir) : undefined,
+    exporter: exportDir
+      ? makeFileExporter(exportDir, undefined, () =>
+          // Nur wenn das Ziel wirklich aufgelöst wurde; ein Testüberschreiben prüft sich nicht selbst.
+          deps.exportDir !== undefined ? true : resolveExportDir(deps.config, deps.hostname) === exportDir,
+        )
+      : undefined,
     now: deps.now,
   });
   if (apply && deps.audit) {
     // Christian: jeder Aufräumlauf hinterlässt eine Zeile, auch wenn nichts zu tun war.
-    const moved = report.steps.reduce((n, st) => n + st.count, 0);
+    // CR #375 Runde 4: `export_archive` in `steps` nennt KANDIDATEN. Was tatsächlich
+    // ausgelagert wurde, steht nur in `exported_files` — vorher zählte die Summenzeile
+    // auch übersprungene oder nach einem Teilabbruch nicht exportierte Nachrichten mit.
+    const movedSteps = report.steps.filter((st) => st.step !== 'export_archive');
+    const exportedCount = report.exported_files.reduce((n, f) => n + f.count, 0);
+    const moved = movedSteps.reduce((n, st) => n + st.count, 0) + exportedCount;
     deps.audit(`lauf: ${report.steps.length} Schritt(e), ${moved} Nachricht(en)`);
     const byStep = new Map<string, string[]>();
-    for (const st of report.steps) {
-      const dest = st.step === 'export_archive' ? 'export' : st.target ?? 'archiv';
-      byStep.set(st.step, [...(byStep.get(st.step) ?? []), `${st.mailbox}→${dest}: ${st.count}`]);
+    for (const st of movedSteps) {
+      byStep.set(st.step, [...(byStep.get(st.step) ?? []), `${st.mailbox}→${st.target ?? 'archiv'}: ${st.count}`]);
     }
     for (const [step, parts] of byStep) {
-      if (step === 'export_archive' && report.exported_files.length === 0) continue; // nichts ausgelagert
       deps.audit(`${step} ${parts.join(', ')}`);
     }
     for (const f of report.exported_files) deps.audit(`export_archive ${f.month}: ${f.count} → ${f.file}`);

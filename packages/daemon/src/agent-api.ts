@@ -163,7 +163,7 @@ export function registerAgentApi(server: FastifyInstance, deps: AgentApiDeps): v
       return reply.code(400).send({ error: 'agent_type required (string, <=128 chars)' });
     }
     if (!isNonEmptyString(body.instance_id)) {
-      return reply.code(400).send({ error: 'instance_id required (string, <=128 chars)' });
+      return reply.code(400).send({ error: 'instance_id required (string, <=64 chars)' });
     }
     // Reject ids that would break SPIFFE-URI formatting.
     // CR #375 Runde 3: dieselbe Namenspruefung wie die Inbox-Routen. Vorher konnte sich
@@ -174,11 +174,6 @@ export function registerAgentApi(server: FastifyInstance, deps: AgentApiDeps): v
       return reply
         .code(400)
         .send({ error: `instance_id must match ${MAILBOX_NAME_REGEX.source} and must not be a reserved name` });
-    }
-    if (!/^[A-Za-z0-9._-]+$/.test(body.instance_id)) {
-      return reply
-        .code(400)
-        .send({ error: 'instance_id must match [A-Za-z0-9._-]+' });
     }
     if (!/^[A-Za-z0-9._-]+$/.test(body.agent_type)) {
       return reply

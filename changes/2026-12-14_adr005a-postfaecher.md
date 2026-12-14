@@ -137,3 +137,24 @@ Ausführung nennen dieselben Kandidaten). Drei Erwartungen folgen dem schärfere
 Marker statt bloßer Ordnerexistenz (zwei Stellen) und `rejected` statt Umleitung in den Hausbriefkasten.
 
 **Runde 4 steht aus.** Kein Merge — Christians Gate.
+
+## CR-Nacharbeit (Runde 4, 2026-12-14 20:25 MEZ)
+
+**Runde 4: CHANGES REQUESTED — HIGH 0 / MEDIUM 1 / LOW 3 / NIT 1.** Der MEDIUM ist eine direkte Folge der
+Runde-3-Behebung und damit selbst verschuldet.
+
+| Befund Runde 4 | Behebung |
+|---|---|
+| **M** Seit Runde 3 lehnt `store()` eine ungültige Instanzkomponente ab — `POST /api/inbox/send` meldete aber weiter HTTP 200 `status: 'sent'` und schrieb `AGENT_MESSAGE_TX` ins Audit; remote wurde dieselbe Adresse sogar signiert und verschickt | Die Instanzkomponente von `to` wird jetzt **vor** dem Senden geprüft (400, Broadcast `/instance/*` ausgenommen), und ein `rejected` aus `store()` ergibt 400 statt `sent` — ohne `onSent`-Haken |
+| **LOW** Die Vorschau zählte gelesene Post eines gerade aufzulösenden Postfachs doppelt (einmal `dissolve_ephemeral → archiv`, einmal `archive_read`), Ausführung und Vorschau wichen ab | Schritt C nimmt die in Schritt B aufgelösten Postfächer aus |
+| **LOW** Die Audit-Summenzeile zählte Exportkandidaten als bewegt, auch wenn der Export übersprungen wurde oder im zweiten Monat abbrach; `export_skipped` feuerte auch bei null Kandidaten (stündliche Leermeldung auf Knoten ohne NAS) | `export_archive` in `steps` gilt ausdrücklich als Kandidatenliste; auditiert wird nur noch, was in `exported_files` steht. `export_skipped` wird nur bei mindestens einem Kandidaten gesetzt |
+| **LOW** TOCTOU: bricht der Mount zwischen `resolveExportDir()` und dem Schreiben weg (oder zwischen zwei Monaten eines Mehrmonatslaufs), legte `mkdirSync(..., { recursive: true })` den Pfad lokal neu an | `makeFileExporter` bekommt einen `stillReachable()`-Haken und fragt ihn vor **jedem** Schreibvorgang; `runInboxCleanup` löst dafür das Ziel erneut auf |
+| **NIT** Nach der schärferen Prüfung waren die nachfolgenden Regex-Blöcke in `agent-api.ts` und `validateInstanceParam` unerreichbar, und eine Fehlermeldung nannte noch `<=128 chars` | entfernt bzw. korrigiert. **Mit einer Einschränkung:** der tote Block in `validateInstanceParam` war die 2026-04-09 als HIGH gemeldete Kopplung an `SPIFFE_COMPONENT_REGEX`. Ersatzlos streichen hätte diese Absicherung aufgegeben, deshalb prüft jetzt `assertMailboxSubsetOfSpiffe()` beim Laden des Moduls, dass die Postfach-Regel ein echter Teilbereich der URI-Regel bleibt |
+
+**Suite:** 157 Dateien / 2262 Tests grün; Regressionsdatei 24 Fälle (zwei neue für den Sendepfad). `tsc`
+sauber, eslint auf den geänderten Dateien ohne neuen Fehler — der eine verbleibende (`index.ts:297`,
+`no-non-null-assertion`) ist vorbestehend und wurde nicht angefasst.
+
+**Noch nicht geprüft:** Der Tests-und-Doku-Teil des Diffs war seit Runde 1 nicht mehr im Review (die
+Runden 2 bis 4 liefen aus Platzgründen nur über den Implementierungsteil). Dieser Teil läuft als
+Nächstes, bevor etwas als abgenommen gelten kann.

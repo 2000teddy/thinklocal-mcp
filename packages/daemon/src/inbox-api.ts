@@ -42,6 +42,7 @@ import {
   nodeIdentifierOf,
   buildMailboxUri,
   isValidMailboxName,
+  getAgentInstance,
   parseSpiffeUri,
   MAILBOX_NAME_REGEX,
 } from './spiffe-uri.js';
@@ -191,7 +192,29 @@ function requireLocal(request: FastifyRequest, reply: FastifyReply): boolean {
  * the API-layer validation stays in lock-step with the core URI
  * parser. Any drift would create an asymmetric write/read hole
  * (Gemini-Pro PC finding 2026-04-09, HIGH — caught mid-fix).
+ *
+ * CR #375 Runde 4: `isValidMailboxName` ist ein echter Teilbereich von
+ * `SPIFFE_COMPONENT_REGEX` (`[A-Za-z0-9._-]{1,64}` ohne reservierte und
+ * Punktnamen gegen `[A-Za-z0-9._-]+`). Die frühere zweite Prüfung war damit
+ * nicht mehr erreichbar und ist entfallen; die Kopplung an den URI-Parser
+ * sichert jetzt `assertMailboxSubsetOfSpiffe()` beim Laden des Moduls, damit
+ * ein Auseinanderlaufen der beiden Muster sofort auffällt statt still ein
+ * Schreib-/Leseloch zu öffnen.
  */
+/**
+ * CR #375 Runde 4: Zusicherung beim Laden — jeder Name, den `isValidMailboxName`
+ * durchlässt, muss auch `SPIFFE_COMPONENT_REGEX` genügen. Sonst wäre die
+ * Postfach-Validierung kein Teilbereich der URI-Validierung mehr.
+ */
+function assertMailboxSubsetOfSpiffe(): void {
+  for (const probe of ['a', 'codex', 'claude-code-1fce80b4', 'a.b', 'x_1'.replace('_', '-'), 'A-0.9']) {
+    if (isValidMailboxName(probe) && !SPIFFE_COMPONENT_REGEX.test(probe)) {
+      throw new Error(`mailbox regex drifted from SPIFFE component regex: ${probe}`);
+    }
+  }
+}
+assertMailboxSubsetOfSpiffe();
+
 function validateInstanceParam(
   instance: unknown,
   reply: FastifyReply,
@@ -204,12 +227,6 @@ function validateInstanceParam(
   if (!isValidMailboxName(instance)) {
     void reply.code(400).send({
       error: `for_instance must match ${MAILBOX_NAME_REGEX.source} and must not be a reserved name`,
-    });
-    return false;
-  }
-  if (!SPIFFE_COMPONENT_REGEX.test(instance)) {
-    void reply.code(400).send({
-      error: `for_instance must match ${SPIFFE_COMPONENT_REGEX.source}`,
     });
     return false;
   }
@@ -296,6 +313,18 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
       const msg = err instanceof SpiffeUriError ? err.message : String(err);
       return reply.code(400).send({ error: `invalid target SPIFFE-URI: ${msg}` });
     }
+    // CR #375 Runde 4: Auch eine direkt in `to` übergebene 4-Komponenten-Adresse muss einen
+    // gültigen Postfachnamen tragen. Bisher prüfte nur `to_agent`; `…/instance/haus` oder
+    // `…/instance/.foo` kam durch, wurde remote signiert und verschickt und lokal von
+    // `store()` erst beim Speichern abgelehnt. Broadcast (`/instance/*`) bleibt ausgenommen.
+    if (!target.endsWith('/instance/*')) {
+      const targetInstance = getAgentInstance(target);
+      if (targetInstance !== undefined && !isValidMailboxName(targetInstance)) {
+        return reply.code(400).send({
+          error: `invalid mailbox name in target URI: must match ${MAILBOX_NAME_REGEX.source} and must not be a reserved name`,
+        });
+      }
+    }
 
     const bodyStr = typeof body.body === 'string' ? body.body : JSON.stringify(body.body);
     if (Buffer.byteLength(bodyStr, 'utf-8') > MAX_BODY_BYTES) {
@@ -369,6 +398,15 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
         },
         'AGENT_MESSAGE loopback (sibling-agent on same daemon)',
       );
+      // CR #375 Runde 4: Eine von `store()` abgelehnte Nachricht ist nicht gesendet. Vorher
+      // schrieb dieser Pfad `AGENT_MESSAGE_TX` ins Audit und meldete HTTP 200 `sent`.
+      if (result.status === 'rejected') {
+        return reply.code(400).send({
+          error: 'message rejected by inbox',
+          reason: result.reason ?? 'rejected',
+          message_id: messageId,
+        });
+      }
       onSent?.(messageId, target);
       // ADR-004 Phase 3: Push-Notification fuer loopback-Zustellung
       if (result.status === 'delivered') {

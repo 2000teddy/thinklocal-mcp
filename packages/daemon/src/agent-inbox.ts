@@ -888,10 +888,17 @@ export class AgentInbox {
       const cutoff = new Date(now - opts.exportAfterMs);
       const firstOfCutoffMonth = new Date(Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth(), 1)).toISOString();
       const where = `archived = 1 AND received_at < ?`;
+      const candidates = (
+        this.db.prepare(`SELECT COUNT(*) AS n FROM messages WHERE ${where}`).get(firstOfCutoffMonth) as { n: number }
+      ).n;
       group('export_archive', where, [firstOfCutoffMonth]);
       if (opts.apply) {
         if (!opts.exporter) {
-          report.export_skipped = 'kein Exportziel (NAS nicht erreichbar oder nicht konfiguriert) — nichts entfernt';
+          // CR #375 Runde 4: nur melden, wenn wirklich etwas auszulagern war. Sonst schrieb
+          // ein Knoten ohne eingehängtes NAS stündlich eine Audit- und Logzeile über nichts.
+          if (candidates > 0) {
+            report.export_skipped = 'kein Exportziel (NAS nicht erreichbar oder nicht konfiguriert) — nichts entfernt';
+          }
         } else {
           const months = (
             this.db
@@ -912,7 +919,10 @@ export class AgentInbox {
             try {
               file = opts.exporter(month, rows, states);
             } catch (err) {
-              report.export_skipped = `Export ${month} fehlgeschlagen: ${err instanceof Error ? err.message : String(err)} — nichts entfernt`;
+              report.export_skipped = `Export ${month} fehlgeschlagen: ${err instanceof Error ? err.message : String(err)} — ab diesem Monat nichts entfernt`;
+              // CR #375 Runde 4: Die `export_archive`-Zeilen in `report.steps` sind
+              // KANDIDATEN, keine Vollzugsmeldung. Was wirklich ausgelagert wurde, steht
+              // ausschliesslich in `exported_files`; `runInboxCleanup` auditiert nur das.
               break;
             }
             report.exported_files.push({ month, file, count: rows.length });
@@ -967,9 +977,18 @@ export class AgentInbox {
 
     // Schritt C: gelesene Post → Archiv
     if (opts.readArchiveMs > 0) {
-      const where = `archived = 0 AND read_at IS NOT NULL AND read_at < ?`;
-      group('archive_read', where, [iso(opts.readArchiveMs)]);
-      if (opts.apply) this.db.prepare(`UPDATE messages SET archived = 1 WHERE ${where}`).run(iso(opts.readArchiveMs));
+      // CR #375 Runde 4: Postfächer, die Schritt B in diesem Lauf auflöst, hier ausnehmen.
+      // Bei `apply: true` hat Schritt B ihre gelesene Post schon archiviert; in der Vorschau
+      // stand sie sonst doppelt im Bericht (einmal als `dissolve_ephemeral → archiv`, einmal
+      // als `archive_read`), und Vorschau und Ausführung wichen voneinander ab.
+      const dissolving = report.dissolved_mailboxes;
+      const skip = dissolving.length
+        ? ` AND (to_agent_instance IS NULL OR to_agent_instance NOT IN (${dissolving.map(() => '?').join(', ')}))`
+        : '';
+      const where = `archived = 0 AND read_at IS NOT NULL AND read_at < ?${skip}`;
+      const params = [iso(opts.readArchiveMs), ...dissolving];
+      group('archive_read', where, params);
+      if (opts.apply) this.db.prepare(`UPDATE messages SET archived = 1 WHERE ${where}`).run(...params);
     }
 
     // Schritt D: Hausbriefkasten, lange ungelesen → Archiv

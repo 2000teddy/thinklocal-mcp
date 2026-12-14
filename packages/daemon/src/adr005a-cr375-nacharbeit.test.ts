@@ -326,6 +326,66 @@ describe('CR #375 — Postfachnamen: Punktnamen und reservierte Namen', () => {
   });
 });
 
+// ---------------------------------------------------------------- Runde 4
+describe('CR #375 Runde 4 — abgelehnte Zustellung ist nicht gesendet', () => {
+  let tmp: string;
+  let inbox: AgentInbox;
+  let server: FastifyInstance;
+  const sent: string[] = [];
+
+  beforeEach(async () => {
+    sent.length = 0;
+    tmp = mkdtempSync(join(tmpdir(), 'tlmcp-cr375-send-'));
+    inbox = new AgentInbox(tmp);
+    server = Fastify({ logger: false });
+    registerInboxApi(server, {
+      inbox,
+      mesh: { getPeer: () => undefined, getOnlinePeers: () => [] } as unknown as Parameters<
+        typeof registerInboxApi
+      >[1]['mesh'],
+      ownAgentId: NODE,
+      ownInboxUris: [NODE],
+      ownPublicKeyPem: '-----dummy-----',
+      ownPrivateKeyPem: '-----dummy-----',
+      onSent: (id: string) => sent.push(id),
+    } as unknown as Parameters<typeof registerInboxApi>[1]);
+    await server.ready();
+  });
+  afterEach(async () => {
+    await server.close();
+    inbox.close();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('eine Zieladresse mit reserviertem Postfach wird mit 400 abgewiesen, nicht als sent quittiert', async () => {
+    for (const inst of ['haus', '..', '.geheim']) {
+      const res = await server.inject({
+        method: 'POST',
+        url: '/api/inbox/send',
+        remoteAddress: '127.0.0.1',
+        payload: { to: `${NODE}/instance/${inst}`, body: 'x' },
+      });
+      expect(res.statusCode, inst).toBe(400);
+      expect(res.json(), inst).toMatchObject({ error: expect.stringContaining('invalid mailbox name') });
+    }
+    // Weder Audit-Haken noch Inbox-Zeile.
+    expect(sent).toEqual([]);
+    expect(inbox.list()).toEqual([]);
+  });
+
+  it('ein gültiges Postfach in der Zieladresse geht weiter durch', async () => {
+    const res = await server.inject({
+      method: 'POST',
+      url: '/api/inbox/send',
+      remoteAddress: '127.0.0.1',
+      payload: { to: `${NODE}/instance/codex`, body: 'x' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ status: 'sent', inbox_status: 'delivered' });
+    expect(sent).toHaveLength(1);
+  });
+});
+
 // ---------------------------------------------------------------- Runde 3
 describe('CR #375 Runde 3 — Auslagern vor dem Archivieren', () => {
   let dir: string;
