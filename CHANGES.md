@@ -57,11 +57,17 @@ HIGH 0 / MEDIUM 5 / LOW 5 / NIT 2) traf erneut die Nacharbeit: der Rundruf-Fix a
 unvollständig (`…/agent/*/instance/*` blieb unerreichbar) und hatte drei neue Löcher geöffnet — ein
 Rundruf an einen fremden Rechner wurde still lokal zugestellt, eine kanonische Knoten-URI baute
 Zieladressen ohne Agententyp, und ohne lokale Registry endete er in HTTP 500 statt 400. Alles behoben und
-mit Tests belegt; dazu drei zu lasche Tests der Vorrunde geschärft. Tests: 2278 grün (38 Regressionstests).
+mit Tests belegt; dazu drei zu lasche Tests der Vorrunde geschärft.
+**Runde 7** (Bestätigungslauf über den eingefrorenen Kopf, drei Teile): **Code APPROVE** (0/0/0/0);
+Tests 0/1/0/0 — der TOCTOU-Integrationsfall aus Runde 6 löste den Ausfall erst nach dem Lauf aus und war
+auch ohne jede TOCTOU-Prüfung grün, ersetzt durch zwei tragfähige Fälle; Doku 0/3/1/0 — alle vier
+Befunde trafen die COMPLIANCE-Zeile #375 (PC-Nachweis noch vom Doku-Commit, „eslint ohne Fehler“,
+„vier Teile“ ohne Teil 4, eine behauptete Korrektur, die im CO-Block nicht vollzogen war) und sind
+eingearbeitet. Tests: 2279 grün (39 Regressionstests).
 **Compliance** (Stand 2026-12-14 21:30, nachgeführt): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️
 (`pal:consensus` PATH-gesperrt, Ersatz: ADR-005a, begleitend zum Code entstanden), CG n/a, TS ✅
-(157 Dateien / 2278 Tests lokal grün, `tsc --noEmit` sauber), **CR ⏳** (sechs Runden gelaufen, ein
-Bestätigungslauf über den eingefrorenen Kopf steht aus — jede Runde fand noch etwas), PC ⚠️ (`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen,
+(157 Dateien / 2279 Tests lokal grün, `tsc --noEmit` sauber), **CR ⏳** (sieben Runden gelaufen; der Code
+hat im Bestätigungslauf APPROVE, ein Lauf über die Nacharbeit der Runde 7 steht aus — jede Runde fand noch etwas), PC ⚠️ (`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen,
 Secret-Scan ohne Treffer), DO ✅. Die anfangs fehlende Zeile hatte das Gate „Check COMPLIANCE-TABLE.md
 updated“ (`ci.yml:105–117`) auf FAILURE und PR #375 auf `BLOCKED` gehalten; das Gate ist seit `494b3e3`
 grün, der PR bleibt mangels Review blockiert. **Kein** Merge, **kein** Rollout.

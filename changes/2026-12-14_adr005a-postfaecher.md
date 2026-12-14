@@ -220,8 +220,11 @@ Heartbeat-Randfälle (`stop()`, Nebenläufigkeit, 404). **Runde 6 steht aus.** K
 
 ## CR-Nacharbeit (Runde 6, 2026-12-14 21:30 MEZ)
 
-**Runde 6 lief in vier Teilen** (Implementierung gesplittet, Tests, Doku), weil der Diff inzwischen 234 KB
-misst und ein einzelnes Argument unter Linux auf 128 KB begrenzt ist.
+**Runde 6 lief in drei Teilen** (Implementierung gesplittet, Tests), weil der Diff inzwischen 234 KB
+misst und ein einzelnes Argument unter Linux auf 128 KB begrenzt ist. Der Doku-Teil wurde **nicht** in
+Runde 6 gefahren, sondern als Teil des Bestätigungslaufs (Runde 7); frühere Fassungen dieses
+Abschnitts sprachen von „vier Teilen“ und ließen Teil 4 ohne Ergebnis — das hat Runde 7
+gerügt.
 
 | Teil | Urteil | Zahlen |
 |---|---|---|
@@ -258,3 +261,39 @@ abschließender Bestätigungslauf über den eingefrorenen Kopf steht deshalb noc
 Stand, keine Abnahme.
 
 **Suite:** 157 Dateien / 2278 Tests grün; Regressionsdatei 38 Fälle. `tsc` sauber.
+
+## CR-Nacharbeit (Runde 7 — Bestätigungslauf, 2026-12-14 22:05 MEZ)
+
+Lauf über den eingefrorenen Kopf `396d127`, drei Teile:
+
+| Teil | Urteil | Zahlen |
+|---|---|---|
+| Code (`inbox-api`, `inbox-cleanup`, `agent-inbox`, `index`) | **APPROVE** | 0 / 0 / 0 / 0 |
+| Tests | CHANGES REQUESTED | HIGH 0 / MEDIUM 1 / LOW 0 / NIT 0 |
+| Doku und COMPLIANCE-Zeile | CHANGES REQUESTED | HIGH 0 / MEDIUM 3 / LOW 1 / NIT 0 |
+
+**Der Test-Befund war berechtigt und wiegt schwer für die Aussagekraft der Nacharbeit:** Der
+TOCTOU-Integrationsfall aus Runde 6 löste den Ausfall über den `audit`-Rückruf aus — der läuft erst **nach**
+dem Aufräumlauf, also nie zwischen zwei Monaten. Die Zusicherung
+(`remaining.length + exportierte === 2`) war zudem auch dann erfüllt, wenn beide Monate exportiert wurden,
+also auch ohne jede TOCTOU-Prüfung. Ersetzt durch zwei Fälle: einer weist nach, dass `runInboxCleanup` die
+Markerdatei wirklich verdrahtet (ohne Marker kein Export und nichts gelöscht, mit Marker Export), der
+andere lässt sie am echten `stillReachable`-Haken zwischen den Monaten verschwinden und sichert zu, dass
+genau ein Monat ausgelagert wird, `export_skipped` den Abbruch meldet und der zweite Monat in der Datenbank
+bleibt. Dazu geprüft, dass die beim typoffenen Rundruf gespeicherte Zieladresse den Agententyp der Instanz
+trägt und kein `*`.
+
+**Alle vier Doku-Befunde trafen die COMPLIANCE-Zeile #375 — also meine eigene Arbeit:**
+
+| Befund | Behebung |
+|---|---|
+| **M** Der `PC ⚠️`-Nachweis und „Nicht angefasst" stammten noch vom Doku-only-Commit („keine Implementierungsänderung", „keine Datei außerhalb COMPLIANCE-TABLE.md / CHANGES.md / changes/") und deckten den Code-Stand nach sechs Runden nicht ab | PC für den **gesamten** PR-Diff neu erhoben: 28 Dateien, +3697/−132, Diff gelesen, Secret-Scan ohne Treffer, Dateiumfang benannt, `tsc` sauber, Suite grün, keine neuen eslint-Fehler |
+| **M** „eslint ohne Fehler" unter `TS ✅` — genau die Formulierung, die Runde 5 in `changes/` beanstandet hatte und die in der Tabelle stehen geblieben war | „ohne **neuen** Fehler", mit Nennung des vorbestehenden `index.ts:297` und der 231 repoweiten Altfehler |
+| **M** „vier Teile" für Runde 6, aber nur drei berichtet, Teil 4 ohne Ergebnis; die NIT-Summe war `0/5/5/2` statt `0/5/5/3` | auf drei Teile korrigiert, der Doku-Teil ausdrücklich Runde 7 zugeordnet, Summe berichtigt |
+| **LOW** Der Schlussabsatz behauptete, „Design-Beschluss **vor** dem Code" sei korrigiert — im `CO`-Block stand es weiter wörtlich; „Stand dieser Zeile" nannte nur die Runden 1 und 2 | `CO` benennt die Abweichung von der Hausregel jetzt selbst; Stand auf Runden 1 bis 7 gezogen |
+
+**Suite:** 157 Dateien / 2279 Tests grün; Regressionsdatei 39 Fälle. `tsc` sauber, keine neuen
+eslint-Fehler.
+
+**Damit steht: der Code hat APPROVE.** Offen ist nur noch ein Lauf über die Nacharbeit der Runde 7 selbst
+(zwei Testfälle und Doku). Kein Merge — Christians Entscheidung.

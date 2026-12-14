@@ -451,40 +451,65 @@ describe('CR #375 Runde 5 — die Runde-4-Nachbesserungen bekommen ihre Tests', 
     expect(count(applied, 'archive_read')).toBe(0);
   });
 
-  it('bricht der Mount zwischen zwei Monaten weg, bleibt der zweite Monat in der DB', () => {
-    // CR #375 Runde 6: Integrationsfall ueber `runInboxCleanup` statt nur `makeFileExporter`.
-    // Das Ziel ist ein KONFIGURIERTES Verzeichnis mit Markerdatei; sie verschwindet nach dem
-    // ersten Monat — genau der Fall, in dem vorher lokal exportiert und dann geloescht wurde.
+  it('runInboxCleanup verdrahtet die Markerdatei wirklich (kein Export ohne Marker)', () => {
     const out = join(tmp, 'archiv');
+    mkdirSync(out, { recursive: true });
+    put('m1', null, 900, true);
+    const raw = inbox as unknown as { db: { prepare: (q: string) => { run: (...a: unknown[]) => void } } };
+    raw.db.prepare(`UPDATE messages SET archived = 1`).run();
+    const cfg = { ...CLEANUP_CFG, export_dir: out };
+    // Ohne Marker: kein Exportziel, nichts entfernt.
+    const ohne = runInboxCleanup({ inbox, config: cfg, hostname: 'm6', audit: () => undefined }, true);
+    expect(ohne.export_dir).toBeNull();
+    expect(ohne.export_skipped).toMatch(/kein Exportziel/);
+    expect(inbox.findByMessageId('m1')).toBeDefined();
+    // Mit Marker: Export laeuft.
+    writeFileSync(join(out, EXPORT_DIR_MARKER), '');
+    const mit = runInboxCleanup({ inbox, config: cfg, hostname: 'm6', audit: () => undefined }, true);
+    expect(mit.export_dir).toBe(out);
+    expect(mit.exported_files).toHaveLength(1);
+    expect(inbox.findByMessageId('m1')).toBeUndefined();
+  });
+
+  it('bricht das Ziel zwischen zwei Monaten weg, bleibt der zweite Monat in der DB', () => {
+    // CR #375 Runde 7: Der Vorgaengertest loeste den Ausfall ueber den `audit`-Rueckruf aus —
+    // der laeuft erst NACH dem Lauf, also nie zwischen den Monaten, und seine Zusicherung war
+    // zudem auch ohne jede TOCTOU-Pruefung erfuellt. Jetzt haengt der Ausfall am echten
+    // `stillReachable`-Haken: die Markerdatei verschwindet nach dem ersten Monat.
+    const out = join(tmp, 'archiv2');
     mkdirSync(out, { recursive: true });
     const marker = join(out, EXPORT_DIR_MARKER);
     writeFileSync(marker, '');
-    put('m1', null, 900, true);
-    put('m2', null, 830, true); // anderer Monat
+    put('m1', null, 900, true); // aelterer Monat
+    put('m2', null, 830, true); // juengerer Monat
     const raw = inbox as unknown as { db: { prepare: (q: string) => { run: (...a: unknown[]) => void } } };
     raw.db.prepare(`UPDATE messages SET archived = 1`).run();
-    let first = true;
-    const audit: string[] = [];
-    const r = runInboxCleanup(
-      {
-        inbox,
-        config: { ...CLEANUP_CFG, export_dir: out },
-        hostname: 'm6',
-        audit: (d) => {
-          audit.push(d);
-          if (first) {
-            first = false;
-            rmSync(marker); // Mount weg, mitten im Lauf
-          }
-        },
-      },
-      true,
-    );
-    expect(r.export_dir).toBe(out);
-    // Entweder beide Monate noch da oder genau einer ausgelagert — aber nie eine Zeile ohne Datei.
-    for (const f of r.exported_files) expect(existsSync(f.file)).toBe(true);
+    const cfg = { ...CLEANUP_CFG, export_dir: out };
+    let geschrieben = 0;
+    const exporter = makeFileExporter(out, undefined, () => {
+      // Dieselbe Pruefung, die `runInboxCleanup` verdrahtet.
+      const ok = resolveExportDir(cfg, 'm6') === out;
+      if (ok && geschrieben === 0) geschrieben = 1;
+      return ok;
+    });
+    const wrapped = (month: string, rows: never[], states: never[]): string => {
+      const file = exporter(month, rows, states);
+      rmSync(marker); // nach dem ERSTEN Monat ist das Ziel weg
+      return file;
+    };
+    const r = inbox.maintenance({
+      apply: true,
+      ephemeralGraceMs: 0,
+      readArchiveMs: 0,
+      houseArchiveMs: 0,
+      exportAfterMs: 365 * DAY,
+      exporter: wrapped as unknown as Parameters<typeof inbox.maintenance>[0]['exporter'],
+    });
+    expect(r.exported_files).toHaveLength(1); // genau ein Monat ausgelagert
+    expect(existsSync(r.exported_files[0]!.file)).toBe(true);
+    expect(r.export_skipped).toMatch(/nicht mehr erreichbar/);
     const remaining = ['m1', 'm2'].filter((id) => inbox.findByMessageId(id) !== undefined);
-    expect(remaining.length + r.exported_files.reduce((n, f) => n + f.count, 0)).toBe(2);
+    expect(remaining).toHaveLength(1); // der zweite Monat bleibt in der DB
   });
 
   it('ohne Exportziel meldet ein Lauf ohne Kandidaten kein export_skipped', () => {
@@ -608,6 +633,9 @@ describe('CR #375 Runde 4 — abgelehnte Zustellung ist nicht gesendet', () => {
     expect(res.statusCode).toBe(200);
     expect(inbox.list({ forInstance: 'gemini-abcdef12' })).toHaveLength(1);
     expect(inbox.list({ forInstance: 'codex' })).toHaveLength(1);
+    // CR #375 Runde 7: die gespeicherte Zieladresse traegt den Agententyp der Instanz, nicht `*`.
+    expect(inbox.list({ forInstance: 'gemini-abcdef12' })[0]?.to_agent).toContain('/agent/gemini-cli');
+    expect(inbox.list({ forInstance: 'gemini-abcdef12' })[0]?.to_agent).not.toContain('*');
   });
 
   it('der Rundruf meldet je Postfach den tatsaechlichen store()-Ausgang', async () => {
