@@ -198,7 +198,11 @@ describe('Export aufs NAS', () => {
   });
 
   it('Exportordner: konfiguriert vor NAS-Freigabe; ohne Freigabe null', () => {
-    expect(resolveExportDir({ export_dir: '/x' }, 'm6', () => false, {})).toBe('/x');
+    // CR #375: ein konfiguriertes Ziel gilt nur, wenn es (oder sein Elternverzeichnis)
+    // wirklich existiert — sonst waere ein nicht eingehaengtes NAS ein Datenverlustpfad.
+    expect(resolveExportDir({ export_dir: '/x' }, 'm6', (q) => q === '/x', {})).toBe('/x');
+    expect(resolveExportDir({ export_dir: '/x/y' }, 'm6', (q) => q === '/x', {})).toBe('/x/y');
+    expect(resolveExportDir({ export_dir: '/x' }, 'm6', () => false, {})).toBeNull();
     expect(resolveExportDir({ export_dir: '' }, 'M6 mini', (p) => p === '/Volumes/AI/CLAUDE.md', {})).toBe(
       '/Volumes/AI/99_Scripts_and_Backups/thinklocal_archiv/M6_mini',
     );

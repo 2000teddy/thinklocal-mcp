@@ -298,8 +298,25 @@ export function isAddressedToSelf(to: string, ownUris: readonly string[]): boole
  */
 export const MAILBOX_NAME_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
 
+/**
+ * ADR-005a (CR #375, Befund „Punktnamen und `haus`"): Namen, die zwar auf
+ * `MAILBOX_NAME_REGEX` passen, aber trotzdem nicht erlaubt sind.
+ *   - `haus` ist der Anzeigename des Hausbriefkastens (`to_agent_instance IS NULL`).
+ *     Ein Postfach dieses Namens waere in jeder Uebersicht von ihm ununterscheidbar,
+ *     und eine Antwort mit `to_agent: "haus"` wuerde ein privates Postfach adressieren
+ *     statt den Hausbriefkasten.
+ *   - Reine Punktnamen sind Pfadsegmente: sie landen als Verzeichnisname im
+ *     Exportpfad (`inbox-cleanup.ts`) und als Segment in der SPIFFE-URI.
+ */
+export const HOUSE_MAILBOX_LABEL = 'haus';
+const RESERVED_MAILBOX_NAMES = new Set([HOUSE_MAILBOX_LABEL]);
+
 export function isValidMailboxName(name: unknown): name is string {
-  return typeof name === 'string' && MAILBOX_NAME_REGEX.test(name);
+  if (typeof name !== 'string' || !MAILBOX_NAME_REGEX.test(name)) return false;
+  if (RESERVED_MAILBOX_NAMES.has(name.toLowerCase())) return false;
+  // '.', '..' und jeder fuehrende Punkt: Pfadsegment statt Name.
+  if (name.startsWith('.')) return false;
+  return true;
 }
 
 /**

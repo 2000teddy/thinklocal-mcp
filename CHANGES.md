@@ -20,7 +20,16 @@ Postfächer je Rechner. Kombiniertes Modell (Christian, 18:15 MEZ): feste Postf�
 `TLMCP_AGENT_NAME`, sonst flüchtig `<typ>-<8 Hex>`; Müllsammlung (24 h ohne Heartbeat → auflösen,
 ungelesen in den Hausbriefkasten; gelesen 30 Tage, Haus 90 Tage → Archiv; Archiv > 365 Tage monatsweise
 als `.jsonl.gz` aufs NAS, erst nach Gegenprobe aus der DB), `[inbox]`-Konfiguration, MCP `inbox_cleanup`
-(Vorschau, Ausführen nur mit `apply`), Audit `INBOX_CLEANUP`. Tests: 2237 grün (34 neu).
+(Vorschau, Ausführen nur mit `apply`), Audit `INBOX_CLEANUP`.
+**CR-Nacharbeit (19:45):** Review-of-Record über `agy --sandbox` (Gemini 4 Neon) ergab in Runde 1
+CHANGES REQUESTED mit HIGH 3 / MEDIUM 10 / LOW 8 / NIT 4. Behoben: konfiguriertes `export_dir` ohne
+erreichbaren Mount exportiert nicht mehr lokal und löscht keine DB-Zeilen (H2); der Exporter
+räumt die Temp-Datei auf, `fsync` läuft auf dem schreibenden FD und die Gegenprobe prüft die
+Zeilenzahl vor dem `rename` (H1); mark-read/archive ohne `for_instance` schreibt nicht mehr global,
+sondern in das unerreichbare Postfach `(legacy)`, und der 403-Body nennt kein fremdes Postfach mehr
+(H3); `for_instance` wird strikt typgeprüft (400 statt 500), gerettete Post wird nicht im selben
+Wartungslauf archiviert, und `.`/`..`/`haus` sind als Postfachnamen abgewiesen.
+Tests: 2253 grün (15 neue Regressionstests in `adr005a-cr375-nacharbeit.test.ts`).
 **Kein** Rollout, **kein** Daemon-Neustart.
 Details: `docs/architecture/ADR-005a-postfaecher-je-agent-feste-namen.md`, `changes/2026-12-14_adr005a-postfaecher.md`.
 **Compliance** (nachgetragen 2026-12-14 19:06): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️ (`pal:consensus`

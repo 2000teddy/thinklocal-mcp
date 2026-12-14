@@ -24,7 +24,7 @@ import { resolve } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import type { Logger } from 'pino';
 import type { AgentMessagePayload } from './messages.js';
-import { getAgentInstance, normalizeAgentId, MAILBOX_NAME_REGEX } from './spiffe-uri.js';
+import { getAgentInstance, normalizeAgentId, isValidMailboxName } from './spiffe-uri.js';
 import { verifyOrderBytes, type VerifyOrderResult } from './signed-order.js';
 
 const MAX_MESSAGE_BYTES = 64 * 1024;
@@ -402,7 +402,7 @@ export class AgentInbox {
     // ADR-005a: Absender-Postfach (optional, nur gültige Namen; sonst NULL statt Ablehnung,
     // damit ein fehlerhaftes Zusatzfeld keine sonst gültige Nachricht verwirft).
     const fromMailbox =
-      typeof payload.from_mailbox === 'string' && MAILBOX_NAME_REGEX.test(payload.from_mailbox)
+      isValidMailboxName(payload.from_mailbox)
         ? payload.from_mailbox
         : null;
     try {
@@ -559,21 +559,59 @@ export class AgentInbox {
         .all(...params) as InboxMessage[];
     }
 
+    // CR #375: auch ohne `forInstance` zaehlt der Status des Altclient-Postfachs mit,
+    // sonst saehe ein Altclient eine von ihm selbst gelesene Hausbriefkasten-Nachricht
+    // weiter als ungelesen und markierte sie in jedem Durchlauf erneut.
+    const legacy = this.legacyView();
+    params.push(...legacy.params);
     if (!opts?.includeArchived) {
-      clauses.push('archived = 0');
+      clauses.push('v.archived = 0');
     }
     if (opts?.unreadOnly) {
-      clauses.push('read_at IS NULL');
+      clauses.push('v.read_at IS NULL');
     }
     if (opts?.fromAgent) {
-      clauses.push('from_agent = ?');
+      clauses.push('v.from_agent = ?');
       params.push(opts.fromAgent);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const sql = `SELECT * FROM messages ${where} ORDER BY received_at DESC LIMIT ?`;
+    const sql = `SELECT * FROM (${legacy.sql}) v ${where} ORDER BY v.received_at DESC LIMIT ?`;
     params.push(limit);
 
     return this.db.prepare(sql).all(...params) as InboxMessage[];
+  }
+
+  /**
+   * CR #375: Postfachname des Altclient-Pfads (mark-read/archive **ohne** `for_instance`).
+   * Enthaelt Klammern und passt damit absichtlich **nicht** auf `MAILBOX_NAME_REGEX` —
+   * kein realer Agent kann ihn ueber `TLMCP_AGENT_NAME` oder `for_instance` belegen.
+   * Vorher schrieb dieser Pfad `UPDATE messages SET read_at` global und liess damit
+   * Hausbriefkasten-Post fuer ALLE Agenten verschwinden, entgegen der ADR-Zusage
+   * „Gelesen-Status je Postfach".
+   */
+  static readonly LEGACY_MAILBOX = '(legacy)';
+
+  /**
+   * CR #375: Statussicht des Altclient-Pfads. Zeilenmenge bleibt global (Rueckwaerts-
+   * kompatibilitaet), `read_at`/`archived` kommen fuer Hausbriefkasten-Zeilen aus dem
+   * Zustand von `LEGACY_MAILBOX`; ein vor der Umstellung global gesetzter Status zaehlt
+   * per COALESCE weiter.
+   */
+  private legacyView(): { sql: string; params: string[] } {
+    return {
+      sql: `SELECT m.id, m.message_id, m.from_agent, m.to_agent, m.to_agent_instance,
+                   m.from_agent_instance, m.moved_from_instance, m.subject, m.body, m.in_reply_to, m.sent_at, m.received_at,
+                   CASE WHEN m.to_agent_instance IS NULL THEN COALESCE(s.read_at, m.read_at)
+                        ELSE m.read_at END AS read_at,
+                   CASE WHEN m.to_agent_instance IS NULL THEN MAX(m.archived, COALESCE(s.archived, 0))
+                        ELSE m.archived END AS archived,
+                   m.is_order, m.signed_bytes, m.signer_spiffe, m.signer_keyid, m.signer_pubkey,
+                   m.order_nonce, m.verified_at, m.verify_verdict, m.trust_status
+              FROM messages m
+              LEFT JOIN message_mailbox_state s
+                ON s.message_id = m.message_id AND s.mailbox = ?`,
+      params: [AgentInbox.LEGACY_MAILBOX],
+    };
   }
 
   /**
@@ -629,6 +667,11 @@ export class AgentInbox {
    */
   markRead(messageId: string, mailbox?: string): boolean {
     const now = new Date().toISOString();
+    // CR #375: Ohne `mailbox` nicht mehr global auf Hausbriefkasten-Post schreiben.
+    // Der Altclient bekommt ein eigenes, fuer Agenten unerreichbares Postfach.
+    if (mailbox === undefined && this.ownership(messageId, AgentInbox.LEGACY_MAILBOX) === 'house') {
+      return this.markRead(messageId, AgentInbox.LEGACY_MAILBOX);
+    }
     if (mailbox !== undefined) {
       const owner = this.ownership(messageId, mailbox);
       if (owner === 'house') {
@@ -656,6 +699,10 @@ export class AgentInbox {
    * `markRead` — Hausbriefkasten-Post wird nur für dieses Postfach archiviert.
    */
   archive(messageId: string, mailbox?: string): boolean {
+    // CR #375: wie `markRead` — Hauspost nie global archivieren, sondern je Postfach.
+    if (mailbox === undefined && this.ownership(messageId, AgentInbox.LEGACY_MAILBOX) === 'house') {
+      return this.archive(messageId, AgentInbox.LEGACY_MAILBOX);
+    }
     if (mailbox !== undefined) {
       const owner = this.ownership(messageId, mailbox);
       if (owner === 'house') {
@@ -706,13 +753,14 @@ export class AgentInbox {
       return row.n;
     }
 
-    const clauses = ['read_at IS NULL', 'archived = 0'];
-    const params: string[] = [];
+    const legacy = this.legacyView();
+    const clauses = ['v.read_at IS NULL', 'v.archived = 0'];
+    const params: string[] = [...legacy.params];
     if (options.fromAgent) {
-      clauses.push('from_agent = ?');
+      clauses.push('v.from_agent = ?');
       params.push(options.fromAgent);
     }
-    const sql = `SELECT COUNT(*) as n FROM messages WHERE ${clauses.join(' AND ')}`;
+    const sql = `SELECT COUNT(*) as n FROM (${legacy.sql}) v WHERE ${clauses.join(' AND ')}`;
     const row = this.db.prepare(sql).get(...params) as { n: number };
     return row.n;
   }
@@ -793,6 +841,11 @@ export class AgentInbox {
       for (const r of rows) report.steps.push({ step, mailbox: r.mailbox, count: r.count, bytes: r.bytes ?? 0 });
     };
 
+    // CR #375: In den Hausbriefkasten gerettete ungelesene Post behält ihr `received_at`.
+    // Ohne diese Liste würde Schritt 3 sie im SELBEN Lauf archivieren (und Schritt 4 bei
+    // altem `received_at` sogar sofort auslagern), bevor ein anderer Agent sie sehen kann.
+    const rescued: string[] = [];
+
     // 1. flüchtige Postfächer auflösen
     if (opts.ephemeralGraceMs > 0) {
       const stale = (
@@ -814,6 +867,11 @@ export class AgentInbox {
         if (read.n > 0) report.steps.push({ step: 'dissolve_ephemeral', mailbox: name, count: read.n, bytes: read.b ?? 0, target: 'archiv' });
         if (opts.apply) {
           this.db.transaction(() => {
+            for (const r of this.db
+              .prepare(`SELECT message_id FROM messages WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NULL`)
+              .all(name) as Array<{ message_id: string }>) {
+              rescued.push(r.message_id);
+            }
             this.db
               .prepare(`UPDATE messages SET moved_from_instance = to_agent_instance, to_agent_instance = NULL
                          WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NULL`)
@@ -834,9 +892,12 @@ export class AgentInbox {
 
     // 3. Hausbriefkasten, lange ungelesen → Archiv
     if (opts.houseArchiveMs > 0) {
-      const where = `archived = 0 AND to_agent_instance IS NULL AND read_at IS NULL AND received_at < ?`;
-      group('archive_house', where, [iso(opts.houseArchiveMs)]);
-      if (opts.apply) this.db.prepare(`UPDATE messages SET archived = 1 WHERE ${where}`).run(iso(opts.houseArchiveMs));
+      // CR #375: gerade aus Schritt 1 gerettete Post in diesem Lauf überspringen.
+      const skip = rescued.length ? ` AND message_id NOT IN (${rescued.map(() => '?').join(', ')})` : '';
+      const where = `archived = 0 AND to_agent_instance IS NULL AND read_at IS NULL AND received_at < ?${skip}`;
+      const params = [iso(opts.houseArchiveMs), ...rescued];
+      group('archive_house', where, params);
+      if (opts.apply) this.db.prepare(`UPDATE messages SET archived = 1 WHERE ${where}`).run(...params);
     }
 
     // 4. altes Archiv monatsweise auslagern, erst nach bestätigtem Export entfernen

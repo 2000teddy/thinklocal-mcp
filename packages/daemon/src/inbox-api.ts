@@ -194,22 +194,37 @@ function requireLocal(request: FastifyRequest, reply: FastifyReply): boolean {
  * (Gemini-Pro PC finding 2026-04-09, HIGH — caught mid-fix).
  */
 function validateInstanceParam(
-  instance: string | undefined,
+  instance: unknown,
   reply: FastifyReply,
-): boolean {
-  if (instance !== undefined && !MAILBOX_NAME_REGEX.test(instance)) {
+): instance is string | undefined {
+  if (instance === undefined) return true;
+  // CR #375: `typeof` zuerst. `MAILBOX_NAME_REGEX.test(true)` wuerde den Wert zu
+  // "true" wandeln, die Regex passieren und erst beim SQLite-Bind als TypeError
+  // (HTTP 500) auffallen. Der Leerstring wird hier ebenfalls abgewiesen, statt
+  // weiter oben per `|| undefined` still zur ungefilterten Sicht zu werden.
+  if (!isValidMailboxName(instance)) {
     void reply.code(400).send({
-      error: `for_instance must match ${MAILBOX_NAME_REGEX.source}`,
+      error: `for_instance must match ${MAILBOX_NAME_REGEX.source} and must not be a reserved name`,
     });
     return false;
   }
-  if (instance !== undefined && !SPIFFE_COMPONENT_REGEX.test(instance)) {
+  if (!SPIFFE_COMPONENT_REGEX.test(instance)) {
     void reply.code(400).send({
       error: `for_instance must match ${SPIFFE_COMPONENT_REGEX.source}`,
     });
     return false;
   }
   return true;
+}
+
+/**
+ * CR #375: `for_instance` aus Query oder Body lesen, ohne falsy-Werte still zu
+ * schlucken. Nur ein **fehlendes** Feld ist `undefined`; `""`, `false` oder `0`
+ * bleiben erhalten und laufen damit in `validateInstanceParam` auf HTTP 400.
+ */
+function readForInstance(source: Record<string, unknown> | undefined): unknown {
+  const raw = source?.['for_instance'];
+  return raw === undefined || raw === null ? undefined : raw;
 }
 
 export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): void {
@@ -511,7 +526,7 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     // SQLite, but a hostile value would still poison the prepared-
     // statement placeholder cache, so we reject anything not matching
     // our canonical regex before reaching the store layer.
-    const forInstance = query['for_instance'] || undefined;
+    const forInstance = readForInstance(query);
     if (!validateInstanceParam(forInstance, reply)) return;
     // ADR-005a: Hausbriefkasten ist in der Postfach-Sicht standardmäßig dabei (B3);
     // nur `include_legacy=false` blendet ihn aus.
@@ -586,10 +601,11 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     if (!row) return true; // „not_found" meldet der Aufrufer wie bisher
     if (row.to_agent_instance === null) return true;
     if (forInstance !== undefined && row.to_agent_instance === forInstance) return true;
+    // CR #375: `mailbox` NICHT mitsenden — das verriet dem Aufrufer den fremden
+    // Postfachnamen, den er gerade nicht kennen durfte.
     void reply.code(403).send({
       error: 'message is addressed to another mailbox',
       message_id: messageId,
-      mailbox: row.to_agent_instance,
       hint: 'only the recipient may mark-read or archive; pass for_instance=<own mailbox>',
     });
     return false;
@@ -599,30 +615,32 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
   server.post('/api/inbox/mark-read', async (request: FastifyRequest, reply: FastifyReply) => {
     if (!requireLocal(request, reply)) return;
     if (!checkRate(request, reply, 'mark-read')) return;
-    const body = request.body as { message_id?: string; for_instance?: string } | undefined;
-    if (!body?.message_id) {
+    const body = request.body as Record<string, unknown> | undefined;
+    if (typeof body?.['message_id'] !== 'string' || body['message_id'] === '') {
       return reply.code(400).send({ error: 'missing message_id' });
     }
-    const forInstance = body.for_instance || undefined;
+    const messageId = body['message_id'];
+    const forInstance = readForInstance(body);
     if (!validateInstanceParam(forInstance, reply)) return;
-    if (!recipientGate(body.message_id, forInstance, reply)) return;
-    const ok = inbox.markRead(body.message_id, forInstance);
-    return { status: ok ? 'marked_read' : 'not_found_or_already_read', message_id: body.message_id };
+    if (!recipientGate(messageId, forInstance, reply)) return;
+    const ok = inbox.markRead(messageId, forInstance);
+    return { status: ok ? 'marked_read' : 'not_found_or_already_read', message_id: messageId };
   });
 
   // ---- POST /api/inbox/archive ----
   server.post('/api/inbox/archive', async (request: FastifyRequest, reply: FastifyReply) => {
     if (!requireLocal(request, reply)) return;
     if (!checkRate(request, reply, 'archive')) return;
-    const body = request.body as { message_id?: string; for_instance?: string } | undefined;
-    if (!body?.message_id) {
+    const body = request.body as Record<string, unknown> | undefined;
+    if (typeof body?.['message_id'] !== 'string' || body['message_id'] === '') {
       return reply.code(400).send({ error: 'missing message_id' });
     }
-    const forInstance = body.for_instance || undefined;
+    const messageId = body['message_id'];
+    const forInstance = readForInstance(body);
     if (!validateInstanceParam(forInstance, reply)) return;
-    if (!recipientGate(body.message_id, forInstance, reply)) return;
-    const ok = inbox.archive(body.message_id, forInstance);
-    return { status: ok ? 'archived' : 'not_found', message_id: body.message_id };
+    if (!recipientGate(messageId, forInstance, reply)) return;
+    const ok = inbox.archive(messageId, forInstance);
+    return { status: ok ? 'archived' : 'not_found', message_id: messageId };
   });
 
   // ---- POST /api/inbox/cleanup ----
@@ -665,7 +683,7 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     if (!requireLocal(request, reply)) return;
     if (!checkRate(request, reply, 'unread')) return;
     const query = request.query as Record<string, string | undefined>;
-    const forInstance = query['for_instance'] || undefined;
+    const forInstance = readForInstance(query);
     if (!validateInstanceParam(forInstance, reply)) return;
     const includeLegacy = query['include_legacy'] !== 'false';
     return {

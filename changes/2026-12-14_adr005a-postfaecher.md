@@ -47,3 +47,43 @@
 - **DO ✅:** ADR-005a, `ADR-005`-Kopf, `CHANGES.md`, dieser Eintrag, Tabellenzeile.
 - **Nicht getan:** kein Merge, kein Release, kein Deploy, kein Rollout, kein Daemon-Neustart, kein
   Eingriff in `~/.thinklocal/`, keine Trust-/Pairing-Änderung, kein Secret, keine Implementierungsänderung.
+
+## CR-Nacharbeit (Runde 1, 2026-12-14 19:45 MEZ)
+
+Review-of-Record: `~/.local/bin/agy --sandbox`, selbstgemeldet **Gemini 4 Neon (High)** — anderer Anbieter
+als der Implementierende. Zwei Läufe (Implementierung / Tests+Doku), Diff jeweils inline; ein einziger
+Aufruf ist nicht möglich, weil 197 KB das Linux-Limit für ein einzelnes Argument (128 KB) überschreiten.
+Rohbelege: `hermes/reports/belege/20261214_CR-PR375/`.
+
+**Runde 1: CHANGES REQUESTED — HIGH 3 / MEDIUM 10 / LOW 8 / NIT 4.**
+
+| Befund | Behebung |
+|---|---|
+| **H2** `inbox-cleanup.ts` — explizites `export_dir` überging den Mount-Check, schrieb bei nicht eingehängtem NAS lokal und löschte danach DB-Zeilen | `resolveExportDir` verlangt auch beim konfigurierten Ziel, dass es selbst oder sein Elternverzeichnis existiert, sonst `null` (= kein Export, nichts entfernt) |
+| **H1** `inbox-cleanup.ts` — Temp-Datei blieb im Fehlerfall liegen, `flag: 'wx'` + fester PID-Name ⇒ jeder weitere Lauf `EEXIST` bis zum Daemon-Neustart | eindeutiger Temp-Name, `fsync` auf dem **schreibenden** FD, Gegenprobe inkl. Zeilenzahl **vor** dem `rename`, `unlink` im `catch` |
+| **H3** `inbox-api.ts` / `agent-inbox.ts` — mark-read/archive ohne `for_instance` schrieb global auf `messages`; 403-Body nannte den fremden Postfachnamen | Altclient-Pfad schreibt in das für Agenten unerreichbare Postfach `(legacy)` (Klammern passen nicht auf `MAILBOX_NAME_REGEX`); Gesamtsicht liest denselben Zustand, damit kein Markier-Kreisel entsteht; `mailbox` aus dem 403-Body entfernt |
+| **M** `validateInstanceParam` ohne `typeof` ⇒ `{for_instance: true}` warf beim SQLite-Bind (HTTP 500) | strikte Prüfung über `isValidMailboxName`, `readForInstance()` schluckt keine falsy-Werte mehr ⇒ HTTP 400 |
+| **M** `for_instance: ""` fiel per `\|\| undefined` auf die ungefilterte Gesamtsicht | ebenfalls 400 |
+| **M** `maintenance()` archivierte im selben Lauf die Post, die `dissolve_ephemeral` gerade in den Hausbriefkasten gerettet hatte | die in diesem Lauf geretteten `message_id` werden in Schritt 3 übersprungen; der nächste Lauf archiviert normal |
+| **M** `MAILBOX_NAME_REGEX` ließ `.` und `..` zu (Ausbruch aus `thinklocal_archiv` über den Hostnamen) und reservierte `haus` nicht | `isValidMailboxName` weist `.`, `..`, führende Punkte und `haus` (case-insensitive) ab; neuer `safeHostSegment()` entschärft Punktnamen im Pfad |
+
+**Zwei Korrekturen am Review, am Code nachgeprüft statt übernommen:**
+- H1 trägt wegen der liegenbleibenden Temp-Datei, **nicht** wegen `fsync` auf `O_RDONLY` — das ist unter
+  Linux zulässig, und die Daten waren beim `close` von `writeFileSync` bereits geschrieben. Die Härtung
+  ist trotzdem umgesetzt.
+- H3 ist nur teilweise neu: „`for_instance` ist selbstdeklariert" benennt die ADR ausdrücklich als Grenze,
+  alle Routen sind `requireLocal`, und vor diesem PR gab es gar keine Trennung. **Nicht behoben**; ein
+  sitzungsgebundenes Token ist eine eigene Entscheidung.
+
+**Ein Testfall je Behebung** in der neuen Datei `adr005a-cr375-nacharbeit.test.ts` (15 Tests). Zwei
+bestehende Tests mussten dem neuen Vertrag folgen — offengelegt, weil es wie nachträgliches Anpassen
+aussieht: `inbox-cleanup.test.ts` prüfte, dass ein konfiguriertes `export_dir` **ohne** jede Prüfung gilt
+(genau H2), und der v3→v4-Test erzeugte seinen „früher global gelesenen" Altzustand über `markRead()`
+ohne Postfach — seit H3 ist das kein globaler Schreibvorgang mehr, der Zustand wird jetzt direkt auf
+`messages` gesetzt, wie ein echter v3-Daemon es tat. Die Zusicherung selbst ist unverändert.
+
+**Suite nach der Nacharbeit:** 157 Dateien / 2253 Tests grün (vorher 156 / 2238), `tsc --noEmit` und
+`tsconfig.scripts.json` sauber, eslint ohne Fehler.
+
+**Runde 2 steht aus** — läuft über denselben Weg, sobald CI zum neuen Kopf grün ist. Kein Merge: das ist
+Christians Gate (CONTRIBUTING.md Regel 4).

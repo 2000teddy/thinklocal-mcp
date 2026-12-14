@@ -248,10 +248,13 @@ describe('ADR-005a Schema v4', () => {
       body: 'b',
       sent_at: '2026-11-01T00:00:01.000Z',
     });
-    first.markRead('alt-gelesen');
     first.close();
     const dbPath = join(dir, 'inbox', 'inbox.db');
     const raw = new Database(dbPath);
+    // CR #375: Der GLOBALE Gelesen-Status wird so gesetzt, wie ein echter v3-Daemon ihn
+    // gesetzt hat — direkt auf `messages`. `markRead()` ohne Postfach schreibt seit CR #375
+    // in den Postfach-Zustand (Altclient-Postfach) und wäre hier kein v3-Zustand mehr.
+    raw.prepare("UPDATE messages SET read_at = '2026-11-02T00:00:00.000Z' WHERE message_id = 'alt-gelesen'").run();
     raw.exec('DROP TABLE message_mailbox_state');
     raw.pragma('user_version = 3');
     // Spalte from_agent_instance bleibt — applyV4Ddl ist idempotent

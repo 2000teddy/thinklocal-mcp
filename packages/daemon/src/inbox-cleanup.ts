@@ -10,8 +10,9 @@
  *     die Datei wird nach dem Schreiben wieder gelesen und geprüft, erst danach entfernt die
  *     Datenbank die Zeilen. Exportdateien werden nie überschrieben und nie gelöscht.
  */
-import { existsSync, mkdirSync, writeFileSync, renameSync, readFileSync, openSync, fsyncSync, closeSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, writeFileSync, renameSync, readFileSync, openSync, fsyncSync, closeSync, unlinkSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { join, dirname } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import type { AgentInbox, InboxMessage, MaintenanceReport } from './agent-inbox.js';
 import type { DaemonConfig } from './config.js';
@@ -33,13 +34,34 @@ export function resolveExportDir(
   exists: (p: string) => boolean = existsSync,
   env: Record<string, string | undefined> = process.env,
 ): string | null {
-  if (inboxCfg.export_dir) return inboxCfg.export_dir;
+  if (inboxCfg.export_dir) {
+    // CR #375 (Datenverlustpfad): Auch ein ausdrücklich konfiguriertes Ziel muss
+    // erreichbar sein. Liegt `export_dir` unter einem NAS-Mountpoint und ist die
+    // Freigabe gerade nicht eingehängt, legte `mkdirSync(..., { recursive: true })`
+    // die Ordnerkette im leeren Mountpoint lokal an; die Gegenprobe las danach die
+    // LOKALE Datei erfolgreich zurück, die DB-Zeilen wurden entfernt — und beim
+    // nächsten Einhängen verdeckte die Freigabe das Archiv. Deshalb: das Ziel selbst
+    // oder sein Elternverzeichnis muss bereits existieren, sonst kein Export.
+    if (exists(inboxCfg.export_dir) || exists(dirname(inboxCfg.export_dir))) return inboxCfg.export_dir;
+    return null;
+  }
   const roots = [env['AI_ROOT'], ...AI_ROOTS].filter((r): r is string => typeof r === 'string' && r.length > 0);
-  const safeHost = hostname.replace(/[^A-Za-z0-9._-]/g, '_') || 'unbekannt';
+  const safeHost = safeHostSegment(hostname);
   for (const root of roots) {
     if (exists(join(root, 'CLAUDE.md'))) return join(root, '99_Scripts_and_Backups', 'thinklocal_archiv', safeHost);
   }
   return null;
+}
+
+/**
+ * Hostname → ein einzelnes, sicheres Pfadsegment. CR #375: `..` und `.` passen auf den
+ * erlaubten Zeichenvorrat und wären als Verzeichnisname ein Ausbruch aus
+ * `thinklocal_archiv`.
+ */
+export function safeHostSegment(hostname: string): string {
+  const cleaned = hostname.replace(/[^A-Za-z0-9._-]/g, '_');
+  if (cleaned === '' || /^\.+$/.test(cleaned)) return 'unbekannt';
+  return cleaned.startsWith('.') ? `_${cleaned.slice(1)}` : cleaned;
 }
 
 /** Zeile → JSON (BLOB als Base64), damit der Export ohne SQLite lesbar bleibt. */
@@ -68,20 +90,38 @@ export function makeFileExporter(dir: string, nowIso: () => string = () => new D
     let target = join(dir, `${month}.jsonl.gz`);
     if (existsSync(target)) target = join(dir, `${month}__${nowIso().replace(/[:.]/g, '-')}.jsonl.gz`);
     if (existsSync(target)) throw new Error(`Exportdatei existiert bereits: ${target}`);
-    const tmp = `${target}.tmp-${process.pid}`;
-    writeFileSync(tmp, data, { flag: 'wx' });
-    const fd = openSync(tmp, 'r');
+    // CR #375: eindeutiger Temp-Name (vorher `.tmp-<pid>` fest). Mit `flag: 'wx'` liess
+    // eine im Fehlerfall liegengebliebene Temp-Datei JEDEN weiteren Exportlauf desselben
+    // Prozesses dauerhaft mit EEXIST scheitern, bis zum Daemon-Neustart.
+    const tmp = `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
     try {
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, target);
-    // Gegenprobe: zurücklesen, entpacken, alle IDs vorhanden?
-    const back = gunzipSync(readFileSync(target)).toString('utf-8').trim().split('\n');
-    const ids = new Set(back.map((l) => (JSON.parse(l) as { message_id: string }).message_id));
-    for (const r of rows) {
-      if (!ids.has(r.message_id)) throw new Error(`Gegenprobe fehlgeschlagen: ${r.message_id} fehlt in ${target}`);
+      // fsync auf dem SCHREIBENDEN Deskriptor, nicht auf einem nachtraeglich
+      // read-only geoeffneten.
+      const fd = openSync(tmp, 'wx');
+      try {
+        writeFileSync(fd, data);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      // Gegenprobe VOR dem rename: entpacken, Satzzahl und alle IDs pruefen. Schlaegt sie
+      // fehl, bleibt keine halbe Datei im Archiv liegen.
+      const back = gunzipSync(readFileSync(tmp)).toString('utf-8').trim().split('\n');
+      if (back.length !== rows.length) {
+        throw new Error(`Gegenprobe fehlgeschlagen: ${back.length} statt ${rows.length} Zeilen in ${tmp}`);
+      }
+      const ids = new Set(back.map((l) => (JSON.parse(l) as { message_id: string }).message_id));
+      for (const r of rows) {
+        if (!ids.has(r.message_id)) throw new Error(`Gegenprobe fehlgeschlagen: ${r.message_id} fehlt in ${tmp}`);
+      }
+      renameSync(tmp, target);
+    } catch (err) {
+      try {
+        if (existsSync(tmp)) unlinkSync(tmp);
+      } catch {
+        // Aufraeumen ist best effort; der eigentliche Fehler zaehlt.
+      }
+      throw err;
     }
     return target;
   };
