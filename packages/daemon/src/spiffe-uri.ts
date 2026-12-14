@@ -242,3 +242,80 @@ export function hasInstance(uri: string): boolean {
     return false;
   }
 }
+
+/**
+ * ADR-005a (14.12.2026): Knoten-Kennung einer URI — die Größe, über die ein
+ * Postfach-Ziel einem Daemon zugeordnet wird.
+ *   - kanonisch `node/<PeerID>`                → PeerID
+ *   - Legacy/Instanz `host/<id>/agent/<typ>[…]` → `<id>` (stableNodeId ODER PeerID,
+ *     siehe `buildInstanceSpiffe` in agent-api.ts, das die PeerID in den Host-Slot legt)
+ *
+ * Wirft `SpiffeUriError` bei kaputter Eingabe.
+ */
+export function nodeIdentifierOf(uri: string): string {
+  const parsed = parseSpiffeUri(uri);
+  return parsed.kind === 'node' ? parsed.nodePeerId : parsed.stableNodeId;
+}
+
+/**
+ * ADR-005a (Blocker B1): Ist `to` an DIESEN Daemon adressiert?
+ *
+ * Früher wurde exakt (`to === selfIdentityUri`) bzw. über `normalizeAgentId` verglichen.
+ * Das scheiterte an zwei Stellen:
+ *   - kanonische Knoten (`node/<PeerID>`): Instanz-Adressen leben in der host-Grammatik
+ *     (`host/<PeerID>/agent/<typ>/instance/<name>`) → „recipient mismatch" bzw. 404.
+ *   - Legacy-Knoten (`host/<id>/agent/claude-code`): eine Adresse an Codex trägt den
+ *     Agententyp `codex` → `normalizeAgentId` ergibt `…/agent/codex` ≠ eigene URI.
+ *
+ * Maßgeblich ist darum allein die **Knoten-Kennung**: Der Agententyp im Pfad ist
+ * Anwendungs-Routing (nicht zertifikatsbestätigt, siehe Dateikopf), die Knoten-Kennung
+ * dagegen muss zu einer der eigenen Identitäten passen (kanonisch und/oder Legacy).
+ * Eine fremde Knoten-Kennung wird NIE als eigene akzeptiert.
+ *
+ * Kaputte Eingaben → `false` (fail-closed).
+ */
+export function isAddressedToSelf(to: string, ownUris: readonly string[]): boolean {
+  let target: string;
+  try {
+    target = nodeIdentifierOf(to);
+  } catch {
+    return false;
+  }
+  for (const own of ownUris) {
+    try {
+      if (nodeIdentifierOf(own) === target) return true;
+    } catch {
+      // eigene URI kaputt → nicht passend, weiter
+    }
+  }
+  return false;
+}
+
+/**
+ * ADR-005a: Postfachname eines Agenten (`codex`, `claude-code`, `hermes`,
+ * `administrator`, `claude-hausmusik`, …). Gleicher Zeichenvorrat wie eine
+ * SPIFFE-Komponente, höchstens 64 Zeichen.
+ */
+export const MAILBOX_NAME_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
+
+export function isValidMailboxName(name: unknown): name is string {
+  return typeof name === 'string' && MAILBOX_NAME_REGEX.test(name);
+}
+
+/**
+ * ADR-005a: Baut die Postfach-Adresse eines benannten Agenten auf dem Knoten von
+ * `daemonUri`. `daemonUri` darf kanonisch (`node/<PeerID>`) oder Legacy sein; eine
+ * eventuell vorhandene Instanz wird ersetzt. Ergebnis:
+ *   `spiffe://thinklocal/host/<Knoten-Kennung>/agent/<typ>/instance/<name>`
+ * `agentType` ist informativ (Routing läuft über Knoten-Kennung + Postfachname);
+ * fehlt er, steht der Postfachname auch im Typ-Slot.
+ */
+export function buildMailboxUri(daemonUri: string, mailbox: string, agentType?: string): string {
+  if (!isValidMailboxName(mailbox)) {
+    throw new SpiffeUriError(`invalid mailbox name (must match ${MAILBOX_NAME_REGEX}): ${mailbox}`);
+  }
+  const parsed = parseSpiffeUri(daemonUri);
+  const nodeId = parsed.kind === 'node' ? parsed.nodePeerId : parsed.stableNodeId;
+  const type = agentType ?? mailbox;
+  return buildInstanceUri(nodeId, type, mailbox);
+}

@@ -35,6 +35,11 @@ export interface AgentCard {
   spiffeUri: string;
   capabilities: {
     agents: string[];
+    /**
+     * ADR-005a: Postfächer der Agenten auf diesem Knoten (`codex`, `claude-code`, …),
+     * `online` = gerade registriert. Optional — ältere Peers senden/lesen es nicht.
+     */
+    mailboxes?: Array<{ name: string; online: boolean }>;
     skills: string[];
     services: unknown[];
     connectors: string[];
@@ -144,6 +149,8 @@ export interface AgentCardServerOptions {
    * (aus der Registry-Side-Map) für die Mesh-Exposition in der Agent-Card. Optional.
    */
   getNodeResources?: () => NodeResourceRecord | undefined;
+  /** ADR-005a: Postfächer der lokalen Agenten für `capabilities.mailboxes`. Optional. */
+  getMailboxes?: () => Array<{ name: string; online: boolean }>;
   /** Map von bekannten Peer-Public-Keys (agentId → PEM) für Signaturprüfung */
   getPeerPublicKey?: (agentId: string) => string | undefined;
   /**
@@ -477,6 +484,16 @@ export class AgentCardServer {
     return `${this.protocol}://${this.opts.config.daemon.hostname}:${port}`;
   }
 
+  /** ADR-005a: Postfachliste fehlertolerant (eine kaputte Quelle legt die Card nicht lahm). */
+  private safeMailboxes(): Array<{ name: string; online: boolean }> {
+    try {
+      return this.opts.getMailboxes?.() ?? [];
+    } catch (err) {
+      this.opts.log?.warn({ err }, '[agent-card] mailbox list failed (non-fatal)');
+      return [];
+    }
+  }
+
   private async buildCard(): Promise<AgentCard> {
     const [cpuLoad, mem, disk] = await Promise.all([
       si.currentLoad(),
@@ -515,6 +532,7 @@ export class AgentCardServer {
       spiffeUri: this.opts.selfIdentityUri ?? this.opts.identity.spiffeUri,
       capabilities: {
         agents: [this.opts.config.daemon.agent_type],
+        ...(this.opts.getMailboxes ? { mailboxes: this.safeMailboxes() } : {}),
         skills: [],
         services: [],
         connectors: [],

@@ -50,7 +50,7 @@ describe('AgentInbox — ADR-005 per-agent-instance routing', () => {
       const raw = new Database(dbPath, { readonly: true });
       try {
         const version = raw.pragma('user_version', { simple: true }) as number;
-        expect(version).toBe(3); // ADR-038: fresh DB now at v3
+        expect(version).toBe(4); // ADR-005a: fresh DB now at v4
         const columns = raw
           .prepare(`PRAGMA table_info(messages)`)
           .all() as Array<{ name: string }>;
@@ -101,7 +101,7 @@ describe('AgentInbox — ADR-005 per-agent-instance routing', () => {
       const probe = new Database(legacyPath, { readonly: true });
       try {
         const version = probe.pragma('user_version', { simple: true }) as number;
-        expect(version).toBe(3); // ADR-038: v1 migrates through v2 to v3
+        expect(version).toBe(4); // ADR-005a: v1 migrates through v2, v3 to v4
         const columns = probe
           .prepare(`PRAGMA table_info(messages)`)
           .all() as Array<{ name: string }>;
@@ -179,17 +179,25 @@ describe('AgentInbox — ADR-005 per-agent-instance routing', () => {
     });
 
     it('filters to a single instance when forInstance is set', () => {
-      const claudeOnly = inbox.list({ forInstance: 'claude1' });
+      // ADR-005a: strikte Sicht nur mit includeLegacy:false
+      const claudeOnly = inbox.list({ forInstance: 'claude1', includeLegacy: false });
       expect(claudeOnly).toHaveLength(1);
       expect(claudeOnly[0]!.subject).toBe('for-claude');
 
-      const codexOnly = inbox.list({ forInstance: 'codex1' });
+      const codexOnly = inbox.list({ forInstance: 'codex1', includeLegacy: false });
       expect(codexOnly).toHaveLength(1);
       expect(codexOnly[0]!.subject).toBe('for-codex');
     });
 
-    it('excludes legacy (NULL) rows by default when forInstance is set', () => {
-      const claudeStrict = inbox.list({ forInstance: 'claude1' });
+    it('ADR-005a: includes house (NULL) rows by default, never foreign mailboxes', () => {
+      const claude = inbox.list({ forInstance: 'claude1' });
+      const subjects = claude.map((m) => m.subject).sort();
+      expect(subjects).toEqual(['for-claude', 'legacy']);
+      expect(subjects).not.toContain('for-codex');
+    });
+
+    it('ADR-005a: excludes house rows with includeLegacy:false', () => {
+      const claudeStrict = inbox.list({ forInstance: 'claude1', includeLegacy: false });
       const subjects = claudeStrict.map((m) => m.subject);
       expect(subjects).not.toContain('legacy');
     });
@@ -202,8 +210,9 @@ describe('AgentInbox — ADR-005 per-agent-instance routing', () => {
 
     it('unreadCount honours forInstance', () => {
       expect(inbox.unreadCount()).toBe(3);
-      expect(inbox.unreadCount({ forInstance: 'claude1' })).toBe(1);
-      expect(inbox.unreadCount({ forInstance: 'codex1' })).toBe(1);
+      expect(inbox.unreadCount({ forInstance: 'claude1', includeLegacy: false })).toBe(1);
+      expect(inbox.unreadCount({ forInstance: 'codex1', includeLegacy: false })).toBe(1);
+      expect(inbox.unreadCount({ forInstance: 'claude1' })).toBe(2); // ADR-005a: Haus inklusive
       expect(inbox.unreadCount({ forInstance: 'claude1', includeLegacy: true })).toBe(2);
     });
 

@@ -222,6 +222,7 @@ describe('inbox-api — ack_reason durchreichen', () => {
         'peer_status',
         'sent_at',
         'status',
+        'to', // ADR-005a: tatsächliche Zieladresse (additiv)
       ].sort(),
     );
     expect(body['ack_status']).toBe('delivered');

@@ -34,6 +34,8 @@ import {
 import { createMcporterLocalExec } from './mcp-mcporter-exec.js';
 import { registerDashboardApi } from './dashboard-api.js';
 import { registerInboxApi } from './inbox-api.js';
+import { isAddressedToSelf } from './spiffe-uri.js';
+import { collectMailboxes } from './mailboxes.js';
 import { AgentRegistry } from './agent-registry.js';
 import { registerAgentApi } from './agent-api.js';
 import { WakeCoalescer, registerWakeEmitter, type WakeEventBus } from './wake-contract.js';
@@ -302,6 +304,11 @@ async function main(): Promise<void> {
     certIssuerIsAttesting,
   });
   const { selfIdentityUri, emitCanonical, canonicalSelfUri } = idDecision;
+  // ADR-005a: alle eigenen Identitäten, unter denen Post an diesen Knoten adressiert sein darf
+  // (emittierte, Legacy und — falls vorhanden — kanonische). Nur die Knoten-Kennung zählt.
+  const ownInboxUris: string[] = [selfIdentityUri, identity.spiffeUri, canonicalSelfUri].filter(
+    (u): u is string => typeof u === 'string' && u.length > 0,
+  );
   if (idDecision.blockedReason) {
     // emit_canonical_sender ist aktiv (Default true seit ADR-022 Phase 3), aber die Vorbedingung
     // (kanonischer Cert-SAN + attestierender Issuer) ist nicht erfüllt → Fail-safe: Legacy
@@ -738,6 +745,10 @@ async function main(): Promise<void> {
     // T2.4-Folge: Self-Resource-Attribute (cache-bewusst) über die Agent-Card exponieren,
     // damit Peers die place-or-refuse-relevante Kapazität sehen. Quelle = Registry-Side-Map.
     getNodeResources: () => registry.getNodeResources(selfIdentityUri),
+    // ADR-005a: Agenten-Postfächer für Peers (discover_peers). Closure wird erst zur
+    // Request-Zeit aufgerufen → agentRegistry/agentInbox sind dann initialisiert.
+    getMailboxes: () =>
+      collectMailboxes(agentRegistry, agentInbox).mailboxes.map((m) => ({ name: m.mailbox, online: m.online })),
     // ADR-022: tolerante, PeerID-gekeyte Auflösung (behebt Root-Cause (a) des
     // SKILL_ANNOUNCE-403 „Unknown sender"). Auflösung via mesh, nicht via
     // OS-/Hostname-URI. Siehe MeshManager.resolvePeerPublicKey.
@@ -894,7 +905,10 @@ async function main(): Promise<void> {
           const msg = envelope.payload as AgentMessagePayload;
           let ack: AgentMessageAckPayload;
 
-          if (msg.to !== selfIdentityUri) {
+          // ADR-005a (B1): Zuordnung über die Knoten-Kennung, nicht über exakten String-
+          // Vergleich — sonst scheitern Postfach-Adressen `host/<PeerID>/agent/<typ>/instance/<name>`
+          // auf kanonischen Knoten mit „recipient mismatch". Fremde Knoten bleiben abgelehnt.
+          if (!isAddressedToSelf(msg.to, ownInboxUris)) {
             ack = {
               message_id: msg.message_id,
               received_at: new Date().toISOString(),
@@ -1227,6 +1241,7 @@ async function main(): Promise<void> {
     inbox: agentInbox,
     mesh,
     ownAgentId: selfIdentityUri,
+    ownInboxUris,
     ownPublicKeyPem: identity.publicKeyPem,
     ownPrivateKeyPem: identity.privateKeyPem,
     tlsDispatcher,

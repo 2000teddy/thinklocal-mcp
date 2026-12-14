@@ -6,6 +6,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/de/1.0.0/).
 
 ---
 
+## [Unreleased] — 2026-12-14 18:17
+
+### feat(inbox): ADR-005a — Postfächer je Agent mit festen Namen (2026-12-14 18:17)
+Branch `agent/claude-code/adr005-agent-postfaecher`, Basis `main` @ `e8870bd`. Auftrag Christian
+14.12.2026 18:03 MEZ („Ja, bauen"). Behebt die TH01-Befunde B1–B4 vom 18.11.2026:
+Zuordnung über die Knoten-Kennung (Post an `codex`/`hermes` auf `node/<PeerID>`- und Legacy-Knoten),
+Heartbeat in mcp-stdio, Hausbriefkasten mit Gelesen-Status je Postfach (Schema v4, additiv),
+mark-read/archive nur für den Empfänger (403), `to_agent`/`from_mailbox`, `GET /api/inbox/mailboxes`,
+`capabilities.mailboxes` in der Agent-Card. MCP: `read_inbox`, `unread_messages_count`,
+`mark_message_read`, `archive_message` arbeiten auf dem eigenen Postfach; `discover_peers` zeigt
+Postfächer je Rechner. Tests: 2224 grün (21 neu). **Kein** Rollout, **kein** Daemon-Neustart.
+Details: `docs/architecture/ADR-005a-postfaecher-je-agent-feste-namen.md`, `changes/2026-12-14_adr005a-postfaecher.md`.
+
 ## [Unreleased] — 2026-11-18 14:35
 
 ### docs(reconcile): COMPLIANCE-Status-Zellen #372 und #373 gezogen (2026-11-18 14:35)

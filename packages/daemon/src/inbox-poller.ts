@@ -307,7 +307,10 @@ export function buildDaemonInboxDeps(
       baseUrl: config.baseUrl,
       dataDir: config.dataDir,
       method: 'POST',
-      body: { message_id: messageId },
+      // ADR-005a: mark-read nur als Empfänger — sonst 403 für an ein Postfach adressierte Post.
+      body: config.forInstance
+        ? { message_id: messageId, for_instance: instanceComponentForQuery(config.forInstance) }
+        : { message_id: messageId },
     });
     if (res.status < 200 || res.status >= 300) {
       throw new Error(`mark-read failed: HTTP ${res.status}`);
