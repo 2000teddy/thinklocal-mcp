@@ -64,11 +64,28 @@ Der TH01-Bericht vom 18.11.2026 hat drei Blocker am Code belegt:
       „Empfänger beendet, in Hausbriefkasten verschoben". Meldet sich das Postfach wieder, wird es wiederbelebt.
     - Nichts wird gelöscht außer nach bestätigtem Export; Exportdateien werden nie überschrieben und nie
       gelöscht (das macht Christian selbst). Ohne erreichbares Ziel (NAS) wird nichts entfernt.
+    - **Nachtrag CR #375 (14.12.2026):** „Erreichbar" heißt beim Default-Pfad weiterhin, dass der Sentinel
+      `CLAUDE.md` der NAS-Freigabe da ist. Bei einem **selbst konfigurierten** `inbox.export_dir` muss die
+      Markerdatei `.thinklocal-archiv` **im Zielordner** liegen (einmal anlegen). Grund: ein nicht
+      eingehängter Mountpoint existiert als leeres lokales Verzeichnis — ohne diese Prüfung landete das
+      Archiv lokal, die Gegenprobe las die lokale Datei erfolgreich zurück, die Datenbankzeilen wurden
+      entfernt, und beim nächsten Einhängen verdeckte die Freigabe das Archiv.
+    - **Nachtrag CR #375:** Das Auslagern läuft **vor** den Archivschritten. Sonst archivierte ein Lauf
+      Post und lagerte sie im selben Durchgang aus, obwohl die Vorschau sie nicht genannt hatte.
+    - **Nachtrag CR #375:** In den Hausbriefkasten gerettete Post bekommt `moved_to_house_at`; die Frist
+      bis zum Archivieren läuft ab der Rettung, nicht ab dem ursprünglichen Eingang.
     - Automatisch alle 60 min (erster Lauf 10 min nach Start). Von Hand: MCP-Werkzeug `inbox_cleanup` bzw.
       `POST /api/inbox/cleanup` (lokal) — ohne `apply: true` nur Vorschau mit Anzahl und Größe je Postfach.
     - Jede Ausführung schreibt Audit-Zeilen `INBOX_CLEANUP` („wie viele Nachrichten von wo nach wo").
-11. **Übersicht je Rechner:** `GET /api/inbox/mailboxes` und `discover_peers` zeigen je Postfach Art,
-    online, zuletzt gesehen und ungelesene Nachrichten.
+11. **Übersicht je Rechner:** `GET /api/inbox/mailboxes` zeigt je Postfach Art, online, zuletzt gesehen
+    und ungelesene Nachrichten; `discover_peers` zeigt die Postfächer je Rechner **ohne** Zähler
+    (`capabilities.mailboxes`, siehe Punkt 8 — ein Review-Befund hat den Widerspruch zu einer früheren
+    Fassung dieses Punktes aufgedeckt).
+12. **Reservierte und ungültige Postfachnamen (CR #375):** `haus` ist der Anzeigename des Hausbriefkastens
+    und als Postfachname gesperrt; `.`, `..` und führende Punkte ebenso, weil sie als Pfadsegment im
+    Exportpfad und in der SPIFFE-URI landen würden. Dieselbe Prüfung gilt in `TLMCP_AGENT_NAME`, im
+    MCP-Schema für `to_agent`, bei `POST /api/agent/register` und beim Speichern einer Nachricht; eine
+    Zieladresse mit ungültiger Instanzkomponente wird abgelehnt statt still umgeleitet.
 
 ## Grenzen (bewusst)
 

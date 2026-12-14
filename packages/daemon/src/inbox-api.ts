@@ -36,7 +36,6 @@ import type { RateLimiter } from './ratelimit.js';
 import type { Logger } from 'pino';
 import {
   normalizeAgentId,
-  getAgentInstance,
   SpiffeUriError,
   SPIFFE_COMPONENT_REGEX,
   isAddressedToSelf,
@@ -274,10 +273,14 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     // (GPT-5.4 gotcha, consensus 2026-04-08.)
     // ADR-005a: `to_agent` adressiert ein benanntes Postfach auf dem Knoten von `to`.
     if (body.to_agent !== undefined && !isValidMailboxName(body.to_agent)) {
-      return reply.code(400).send({ error: `to_agent must match ${MAILBOX_NAME_REGEX.source}` });
+      return reply
+        .code(400)
+        .send({ error: `to_agent must match ${MAILBOX_NAME_REGEX.source} and must not be a reserved name` });
     }
     if (body.from_agent !== undefined && !isValidMailboxName(body.from_agent)) {
-      return reply.code(400).send({ error: `from_agent must match ${MAILBOX_NAME_REGEX.source}` });
+      return reply
+        .code(400)
+        .send({ error: `from_agent must match ${MAILBOX_NAME_REGEX.source} and must not be a reserved name` });
     }
     let target = body.to;
     let normalizedTo: string;
@@ -375,7 +378,9 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
           subject: body.subject ?? null,
           to: target,
           // ADR-043 (TL-11): Ziel-Instanz für den Wake-Emitter (additiv; null = daemon-level → kein Wake).
-          to_agent_instance: getAgentInstance(target) ?? null,
+          // CR #375 Runde 3: das TATSÄCHLICH gespeicherte Postfach, nicht der rohe Name aus der
+          // Zieladresse — bei Umleitung in den Hausbriefkasten liegt die Nachricht dort nicht.
+          to_agent_instance: result.to_agent_instance ?? null,
         });
       }
       return {
@@ -587,7 +592,7 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
    * ADR-005a (Hermes-Befund B4): mark-read und archive nur für den Empfänger.
    *   - mit `for_instance`: eigene Post und Hausbriefkasten (dort nur für dieses Postfach);
    *     an ein ANDERES Postfach adressierte Post → 403.
-   *   - ohne `for_instance` (Altclient): nur Hausbriefkasten (globales Altverhalten);
+   *   - ohne `for_instance` (Altclient): nur Hausbriefkasten, und zwar im Postfach `(legacy)`;
    *     an ein Postfach adressierte Post → 403, damit ein Altclient sie nicht wegliest.
    * Grenze: Der Postfachname ist nicht zertifikatsbestätigt; das schützt vor Versehen,
    * nicht vor einem böswilligen lokalen Prozess (siehe ADR-005a).

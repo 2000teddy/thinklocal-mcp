@@ -25,7 +25,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Logger } from 'pino';
 import { AgentRegistryFullError, type AgentRegistry, type AgentRegistryEntry } from './agent-registry.js';
 import type { AuditLog } from './audit.js';
-import { parseSpiffeUri, buildInstanceUri } from './spiffe-uri.js';
+import { parseSpiffeUri, buildInstanceUri, isValidMailboxName, MAILBOX_NAME_REGEX } from './spiffe-uri.js';
 
 export interface AgentApiDeps {
   registry: AgentRegistry;
@@ -166,6 +166,15 @@ export function registerAgentApi(server: FastifyInstance, deps: AgentApiDeps): v
       return reply.code(400).send({ error: 'instance_id required (string, <=128 chars)' });
     }
     // Reject ids that would break SPIFFE-URI formatting.
+    // CR #375 Runde 3: dieselbe Namenspruefung wie die Inbox-Routen. Vorher konnte sich
+    // ein REST-Client als `haus` oder mit Punktnamen registrieren; der Name landete in
+    // der Registry, in `capabilities.mailboxes` und in `GET /api/inbox/mailboxes`, wurde
+    // danach aber von jeder Inbox-Route mit HTTP 400 abgewiesen.
+    if (!isValidMailboxName(body.instance_id)) {
+      return reply
+        .code(400)
+        .send({ error: `instance_id must match ${MAILBOX_NAME_REGEX.source} and must not be a reserved name` });
+    }
     if (!/^[A-Za-z0-9._-]+$/.test(body.instance_id)) {
       return reply
         .code(400)

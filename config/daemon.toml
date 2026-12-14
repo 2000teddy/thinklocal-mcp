@@ -106,6 +106,11 @@ read_archive_days = 30          # gelesene Post -> Archiv
 house_archive_days = 90         # Hausbriefkasten, so lange ungelesen -> Archiv
 export_after_days = 365         # Archiv -> monatsweise .jsonl.gz aufs NAS, erst nach Gegenprobe aus der DB
 export_dir = ""                 # leer = <AI>/99_Scripts_and_Backups/thinklocal_archiv/<hostname>
+                                # Ein EIGENER Pfad wird nur benutzt, wenn darin die Markerdatei
+                                # .thinklocal-archiv liegt (einmal `touch <pfad>/.thinklocal-archiv`).
+                                # Ohne Marker wird nichts ausgelagert und nichts geloescht — ein
+                                # nicht eingehaengter Mountpoint existiert sonst als leerer Ordner,
+                                # und das Archiv landete lokal, waehrend die DB geleert wird.
 cleanup_interval_minutes = 60   # automatischer Aufraeumlauf; 0 = nur von Hand (inbox_cleanup)
 
 [mcp]

@@ -24,6 +24,14 @@ const DAY = 24 * HOUR;
 const AI_ROOTS = ['/Users/Shared/NAS/AI', '/Volumes/AI', '/mnt/AI', '/mnt/nas/AI'];
 
 /**
+ * CR #375: Markerdatei, die ein KONFIGURIERTES `inbox.export_dir` freigibt. Ohne sie
+ * wird nichts ausgelagert und nichts aus der Datenbank entfernt. Einmal anlegen mit
+ * `touch <export_dir>/.thinklocal-archiv`. Der Default-Pfad über die NAS-Freigabe
+ * braucht sie nicht — dort belegt der Sentinel `CLAUDE.md` den eingehängten Zustand.
+ */
+export const EXPORT_DIR_MARKER = '.thinklocal-archiv';
+
+/**
  * Exportordner bestimmen. Konfiguriert → genau dieser. Sonst die erste erreichbare
  * `AI`-Freigabe (erkennbar an `CLAUDE.md`) + `99_Scripts_and_Backups/thinklocal_archiv/<host>`.
  * `null` = kein Ziel → es wird nichts ausgelagert und nichts entfernt.
@@ -36,21 +44,20 @@ export function resolveExportDir(
 ): string | null {
   const roots = [env['AI_ROOT'], ...AI_ROOTS].filter((r): r is string => typeof r === 'string' && r.length > 0);
   if (inboxCfg.export_dir) {
-    // CR #375 (Datenverlustpfad), nach Runde 2 verschärft: Auch ein ausdrücklich
-    // konfiguriertes Ziel muss nachweislich erreichbar sein. Liegt `export_dir` unter
-    // einem NAS-Mountpoint und ist die Freigabe nicht eingehängt, legte
-    // `mkdirSync(..., { recursive: true })` die Ordnerkette im leeren Mountpoint LOKAL
-    // an; die Gegenprobe las danach die lokale Datei erfolgreich zurück, die DB-Zeilen
-    // wurden entfernt — und beim nächsten Einhängen verdeckte die Freigabe das Archiv.
-    //   1. Das Ziel SELBST muss existieren. Die erste Fassung liess auch ein
-    //      vorhandenes Elternverzeichnis gelten — das ist bei `/mnt/AI/archiv` genau
-    //      der leere Mountpoint und half deshalb nicht (Runde-2-Befund).
-    //   2. Liegt das Ziel unter einer bekannten NAS-Wurzel, muss zusätzlich deren
-    //      Sentinel `CLAUDE.md` da sein — nur das belegt den eingehängten Zustand.
-    if (!exists(inboxCfg.export_dir)) return null;
-    const underRoot = roots.find((r) => inboxCfg.export_dir === r || inboxCfg.export_dir.startsWith(`${r}/`));
-    if (underRoot !== undefined && !exists(join(underRoot, 'CLAUDE.md'))) return null;
-    return inboxCfg.export_dir;
+    // CR #375 (Datenverlustpfad), nach Runde 3 auf EINE Regel vereinfacht: Im
+    // konfigurierten Zielordner muss die Markerdatei `EXPORT_DIR_MARKER` liegen, die
+    // der Betreiber einmal anlegt.
+    //
+    // Warum nicht einfach „Ordner existiert": Ein nicht eingehängter Mountpoint
+    // existiert als leeres lokales Verzeichnis. `mkdirSync(..., { recursive: true })`
+    // legte die Ordnerkette dort an, die Gegenprobe las die LOKALE Datei erfolgreich
+    // zurück, die DB-Zeilen wurden entfernt — und beim nächsten Einhängen verdeckte die
+    // Freigabe das Archiv. Runde 1 prüfte gar nicht, Runde 2 liess ein vorhandenes
+    // Elternverzeichnis gelten (bei `/mnt/AI/archiv` genau der leere Mountpoint), und
+    // ein Sentinel nur unterhalb bekannter NAS-Wurzeln half bei einem fremden
+    // Mountpoint wie `/mnt/Wissen/archiv` nicht und hing an unnormalisierten Pfaden.
+    // Die Markerdatei liegt IM Ziel und ist damit unabhängig von Pfadform und Wurzel.
+    return exists(join(inboxCfg.export_dir, EXPORT_DIR_MARKER)) ? inboxCfg.export_dir : null;
   }
   const safeHost = safeHostSegment(hostname);
   for (const root of roots) {

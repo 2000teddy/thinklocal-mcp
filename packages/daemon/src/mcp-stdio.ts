@@ -102,7 +102,7 @@ server.tool(
   {},
   async () => {
     const data = (await fetchDaemon('/api/peers')) as Record<string, unknown>;
-    let local: unknown = null;
+    let local: unknown;
     try {
       local = await fetchDaemon('/api/inbox/mailboxes');
     } catch {
@@ -221,7 +221,7 @@ server.tool(
     all_mailboxes: z
       .boolean()
       .optional()
-      .describe('Diagnose: Gesamtsicht aller Postfaecher dieses Rechners mit globalem Status (nur lesen, nicht fremde Post als gelesen markieren)'),
+      .describe('Diagnose: Gesamtsicht aller Postfaecher dieses Rechners. Gelesen/archiviert zeigt fuer Hauspost den Stand des Altclient-Postfachs, nicht den eines echten Agenten (nur lesen, nicht fremde Post als gelesen markieren)'),
   },
   async ({ unread_only, from, limit, include_archived, include_house, all_mailboxes }) => {
     const params: string[] = [];

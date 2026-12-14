@@ -33,7 +33,10 @@ Wartungslauf archiviert, und `.`/`..`/`haus` sind als Postfachnamen abgewiesen.
 Elternverzeichnis belegt keinen eingehängten Mount. Jetzt muss das Ziel selbst existieren, unter einer
 NAS-Wurzel zusätzlich deren Sentinel; die `NOT IN`-Liste ist durch die additive Spalte `moved_to_house_at`
 ersetzt; `resolveMailbox`, das Zod-Schema und `AgentInbox.store()` nutzen dieselbe Namensprüfung.
-Tests: 2258 grün (20 Regressionstests in `adr005a-cr375-nacharbeit.test.ts`).
+**Runde 3** (HIGH 0 / MEDIUM 3 / LOW 3 / NIT 2) traf erneut die Nacharbeit: die Pfad-Heuristik für
+`export_dir` ist durch die Markerdatei `.thinklocal-archiv` im Zielordner ersetzt, das Auslagern läuft vor
+den Archivschritten (Vorschau und Ausführung stimmen überein), und eine Zieladresse mit ungültiger
+Instanz wird abgelehnt statt still umgeleitet. Tests: 2260 grün (22 Regressionstests).
 **Kein** Rollout, **kein** Daemon-Neustart.
 Details: `docs/architecture/ADR-005a-postfaecher-je-agent-feste-namen.md`, `changes/2026-12-14_adr005a-postfaecher.md`.
 **Compliance** (nachgetragen 2026-12-14 19:06): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️ (`pal:consensus`

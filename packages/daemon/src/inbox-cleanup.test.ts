@@ -198,11 +198,11 @@ describe('Export aufs NAS', () => {
   });
 
   it('Exportordner: konfiguriert vor NAS-Freigabe; ohne Freigabe null', () => {
-    // CR #375: ein konfiguriertes Ziel gilt nur, wenn es SELBST existiert — und unter
-    // einer NAS-Wurzel zusaetzlich nur mit Sentinel. Sonst waere ein nicht eingehaengtes
-    // NAS ein Datenverlustpfad (Randfaelle in adr005a-cr375-nacharbeit.test.ts).
-    expect(resolveExportDir({ export_dir: '/x' }, 'm6', (q) => q === '/x', {})).toBe('/x');
-    expect(resolveExportDir({ export_dir: '/x/y' }, 'm6', (q) => q === '/x', {})).toBeNull();
+    // CR #375: ein konfiguriertes Ziel gilt nur mit der Markerdatei IM Zielordner. Ein
+    // nicht eingehaengter Mountpoint existiert sonst als leeres Verzeichnis und waere ein
+    // Datenverlustpfad (Randfaelle in adr005a-cr375-nacharbeit.test.ts).
+    expect(resolveExportDir({ export_dir: '/x' }, 'm6', (q) => q === '/x/.thinklocal-archiv', {})).toBe('/x');
+    expect(resolveExportDir({ export_dir: '/x' }, 'm6', (q) => q === '/x', {})).toBeNull();
     expect(resolveExportDir({ export_dir: '/x' }, 'm6', () => false, {})).toBeNull();
     expect(resolveExportDir({ export_dir: '' }, 'M6 mini', (p) => p === '/Volumes/AI/CLAUDE.md', {})).toBe(
       '/Volumes/AI/99_Scripts_and_Backups/thinklocal_archiv/M6_mini',

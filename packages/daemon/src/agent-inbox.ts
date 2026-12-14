@@ -71,6 +71,8 @@ export interface InboxMessage {
   from_agent_instance: string | null;
   /** ADR-005a: von der Müllsammlung aus diesem (aufgelösten, flüchtigen) Postfach verschoben. */
   moved_from_instance: string | null;
+  /** CR #375: wann die Nachricht in den Hausbriefkasten gerettet wurde (Fristbeginn). */
+  moved_to_house_at: string | null;
   subject: string | null;
   body: string;
   in_reply_to: string | null;
@@ -103,6 +105,13 @@ export interface StoreResult {
   status: 'delivered' | 'duplicate' | 'rejected';
   reason?: string;
   inbox_id?: number;
+  /**
+   * CR #375: das TATSAECHLICH gespeicherte Zielpostfach. `null` = Hausbriefkasten, auch
+   * wenn die Zieladresse ein (inzwischen aufgeloestes) Postfach nannte. Der Loopback-Pfad
+   * meldete sonst dem Wake-Emitter einen Postfachnamen, unter dem die Nachricht gar nicht
+   * liegt.
+   */
+  to_agent_instance?: string | null;
 }
 
 /**
@@ -414,13 +423,18 @@ export class AgentInbox {
         : null;
     try {
       normalizedTo = normalizeAgentId(payload.to);
-      // CR #375 Runde 2: Eine Instanzkomponente, die kein gueltiger Postfachname ist
-      // (z. B. `.../instance/haus` oder `.../instance/..`), landet NICHT als
-      // `to_agent_instance` in der DB. Sonst waere die Zeile unerreichbar: lesbar nur
-      // ueber `for_instance=haus` (HTTP 400) und quittierbar nur ohne `for_instance`
-      // (HTTP 403). Stattdessen Hausbriefkasten — dort sehen sie alle Agenten.
+      // CR #375: Eine Instanzkomponente, die kein gueltiger Postfachname ist (z. B.
+      // `.../instance/haus` oder `.../instance/..`), wird ABGELEHNT. Sie landete sonst
+      // als unerreichbare Zeile in der DB: lesbar nur ueber `for_instance=haus`
+      // (HTTP 400), quittierbar nur ohne `for_instance` (HTTP 403).
+      // Runde 2 hatte sie still in den Hausbriefkasten umgeleitet — Runde 3 hat das zu
+      // Recht beanstandet: der Absender bekam ein `delivered` fuer eine gezielt
+      // adressierte Nachricht, die in Wahrheit fuer alle sichtbar wurde.
       const rawInstance = getAgentInstance(payload.to) ?? null;
-      toInstance = isValidMailboxName(rawInstance) ? rawInstance : null;
+      if (rawInstance !== null && !isValidMailboxName(rawInstance)) {
+        return { status: 'rejected', reason: `invalid mailbox name in target URI: ${rawInstance}` };
+      }
+      toInstance = rawInstance;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { status: 'rejected', reason: `invalid target URI: ${msg}` };
@@ -507,6 +521,8 @@ export class AgentInbox {
     return {
       status: 'delivered',
       inbox_id: info.lastInsertRowid as number,
+      // CR #375 Runde 3: effektives Postfach mitgeben (bei Umleitung in den Hausbriefkasten `null`).
+      to_agent_instance: movedFrom !== null ? null : toInstance,
       ...(movedFrom !== null ? { reason: MOVED_TO_HOUSE_REASON } : {}),
     };
   }
@@ -539,7 +555,9 @@ export class AgentInbox {
    *   ist nie enthalten. `read_at`/`archived` sind für Hausbriefkasten-Zeilen der Status
    *   DIESES Postfachs (Tabelle `message_mailbox_state`), ein vor der Umstellung global
    *   gesetzter Status zählt weiter (COALESCE), damit Altbestand nicht neu „ungelesen" wird.
-   *   Ohne `forInstance`: Gesamtsicht mit globalem Status (Rückwärtskompatibilität).
+   *   Ohne `forInstance`: Gesamtsicht ueber alle Postfaecher. CR #375: `read_at`/`archived`
+   *   kommen fuer Hausbriefkasten-Zeilen aus dem Altclient-Postfach `(legacy)`, mit Rueckfall
+   *   auf einen vor der Umstellung global gesetzten Status.
    * @param opts.includeLegacy ADR-005a: Hausbriefkasten in der Postfach-Sicht.
    *   Default **true** (geändert gegenüber ADR-005 Phase 1, das alte Zeilen strikt
    *   ausblendete — Blocker B3: heute sind 100 % der Zeilen NULL).
@@ -613,7 +631,7 @@ export class AgentInbox {
   private legacyView(): { sql: string; params: string[] } {
     return {
       sql: `SELECT m.id, m.message_id, m.from_agent, m.to_agent, m.to_agent_instance,
-                   m.from_agent_instance, m.moved_from_instance, m.subject, m.body, m.in_reply_to, m.sent_at, m.received_at,
+                   m.from_agent_instance, m.moved_from_instance, m.moved_to_house_at, m.subject, m.body, m.in_reply_to, m.sent_at, m.received_at,
                    CASE WHEN m.to_agent_instance IS NULL THEN COALESCE(s.read_at, m.read_at)
                         ELSE m.read_at END AS read_at,
                    CASE WHEN m.to_agent_instance IS NULL THEN MAX(m.archived, COALESCE(s.archived, 0))
@@ -639,7 +657,7 @@ export class AgentInbox {
     const houseCond = includeHouse ? ' OR m.to_agent_instance IS NULL' : '';
     return {
       sql: `SELECT m.id, m.message_id, m.from_agent, m.to_agent, m.to_agent_instance,
-                   m.from_agent_instance, m.moved_from_instance, m.subject, m.body, m.in_reply_to, m.sent_at, m.received_at,
+                   m.from_agent_instance, m.moved_from_instance, m.moved_to_house_at, m.subject, m.body, m.in_reply_to, m.sent_at, m.received_at,
                    CASE WHEN m.to_agent_instance IS NULL THEN COALESCE(s.read_at, m.read_at)
                         ELSE m.read_at END AS read_at,
                    CASE WHEN m.to_agent_instance IS NULL THEN MAX(m.archived, COALESCE(s.archived, 0))
@@ -675,8 +693,9 @@ export class AgentInbox {
    *
    * ADR-005a: mit `mailbox` nur für den Empfänger — eigene Post global, Hausbriefkasten
    * nur für dieses Postfach (die anderen Agenten sehen sie weiter ungelesen), fremde Post
-   * gar nicht (`false`). Ohne `mailbox`: bisheriges globales Verhalten (Altclients); die
-   * REST-Schicht verweigert damit fremd adressierte Post.
+   * gar nicht (`false`). CR #375: Ohne `mailbox` schreibt Hauspost in das Altclient-Postfach
+   * `(legacy)` statt global; Post an ein echtes Postfach weiter global, die REST-Schicht
+   * verweigert dort fremd adressierte Post ohnehin.
    */
   markRead(messageId: string, mailbox?: string): boolean {
     const now = new Date().toISOString();
@@ -830,13 +849,16 @@ export class AgentInbox {
   /**
    * ADR-005a Müllsammlung und Archiv-Aufräumen. Ohne `apply` nur Vorschau (nichts ändert sich).
    * Schritte, jeweils mit 0 abschaltbar:
-   *   1. `dissolve_ephemeral`  flüchtige Postfächer ohne Lebenszeichen seit `ephemeralGraceMs`
-   *      (und nicht online) auflösen: ungelesene Post → Hausbriefkasten (`moved_from_instance`),
-   *      gelesene → Archiv.
-   *   2. `archive_read`        gelesene Post (global gelesen) älter als `readArchiveMs` → Archiv.
-   *   3. `archive_house`       Hausbriefkasten-Post, die nach `houseArchiveMs` noch ungelesen ist → Archiv.
-   *   4. `export_archive`      archivierte Post aus Monaten, die vollständig älter als `exportAfterMs`
+   *   A. `export_archive`      archivierte Post aus Monaten, die vollständig älter als `exportAfterMs`
    *      sind, über `exporter` auslagern und erst nach bestätigtem Export aus der DB entfernen.
+   *      CR #375: läuft als ERSTES, damit Vorschau und Ausführung übereinstimmen und in diesem
+   *      Lauf frisch archivierte Post nicht sofort ausgelagert wird.
+   *   B. `dissolve_ephemeral`  flüchtige Postfächer ohne Lebenszeichen seit `ephemeralGraceMs`
+   *      (und nicht online) auflösen: ungelesene Post → Hausbriefkasten (`moved_from_instance`,
+   *      `moved_to_house_at`), gelesene → Archiv.
+   *   C. `archive_read`        gelesene Post (global gelesen) älter als `readArchiveMs` → Archiv.
+   *   D. `archive_house`       Hausbriefkasten-Post, die nach `houseArchiveMs` (gerechnet ab
+   *      `moved_to_house_at`, sonst ab `received_at`) noch ungelesen ist → Archiv.
    * Liefert je Schritt und Postfach Anzahl und Größe (Bytes von Betreff + Inhalt + Signatur).
    */
   maintenance(opts: MaintenanceOptions): MaintenanceReport {
@@ -854,61 +876,13 @@ export class AgentInbox {
       for (const r of rows) report.steps.push({ step, mailbox: r.mailbox, count: r.count, bytes: r.bytes ?? 0 });
     };
 
-    // 1. flüchtige Postfächer auflösen
-    if (opts.ephemeralGraceMs > 0) {
-      const stale = (
-        this.db
-          .prepare(`SELECT name FROM mailboxes WHERE kind = 'ephemeral' AND dissolved_at IS NULL AND last_seen_at < ?`)
-          .all(iso(opts.ephemeralGraceMs)) as Array<{ name: string }>
-      )
-        .map((r) => r.name)
-        .filter((n) => !(opts.isOnline?.(n) ?? false));
-      for (const name of stale) {
-        const unread = this.db
-          .prepare(`SELECT COUNT(*) AS n, ${sizeExpr} AS b FROM messages WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NULL`)
-          .get(name) as { n: number; b: number | null };
-        const read = this.db
-          .prepare(`SELECT COUNT(*) AS n, ${sizeExpr} AS b FROM messages WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NOT NULL`)
-          .get(name) as { n: number; b: number | null };
-        report.dissolved_mailboxes.push(name);
-        if (unread.n > 0) report.steps.push({ step: 'dissolve_ephemeral', mailbox: name, count: unread.n, bytes: unread.b ?? 0, target: 'haus' });
-        if (read.n > 0) report.steps.push({ step: 'dissolve_ephemeral', mailbox: name, count: read.n, bytes: read.b ?? 0, target: 'archiv' });
-        if (opts.apply) {
-          this.db.transaction(() => {
-            // CR #375: `moved_to_house_at` setzen, damit Schritt 3 ab hier rechnet und
-            // nicht ab dem alten `received_at` — sonst waere die gerettete Post schon
-            // im naechsten Lauf archiviert, bevor jemand sie sehen konnte.
-            this.db
-              .prepare(`UPDATE messages SET moved_from_instance = to_agent_instance, to_agent_instance = NULL,
-                               moved_to_house_at = ?
-                         WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NULL`)
-              .run(new Date(now).toISOString(), name);
-            this.db.prepare(`UPDATE messages SET archived = 1 WHERE to_agent_instance = ? AND archived = 0`).run(name);
-            this.db.prepare(`UPDATE mailboxes SET dissolved_at = ? WHERE name = ?`).run(new Date(now).toISOString(), name);
-          })();
-        }
-      }
-    }
-
-    // 2. gelesene Post → Archiv
-    if (opts.readArchiveMs > 0) {
-      const where = `archived = 0 AND read_at IS NOT NULL AND read_at < ?`;
-      group('archive_read', where, [iso(opts.readArchiveMs)]);
-      if (opts.apply) this.db.prepare(`UPDATE messages SET archived = 1 WHERE ${where}`).run(iso(opts.readArchiveMs));
-    }
-
-    // 3. Hausbriefkasten, lange ungelesen → Archiv
-    if (opts.houseArchiveMs > 0) {
-      // CR #375: Die Frist laeuft ab dem Eingang ODER, fuer gerettete Post, ab dem
-      // Zeitpunkt der Rettung. Das ersetzt die frühere `NOT IN`-Liste, die nur den
-      // laufenden Aufruf schuetzte und gegen SQLites Parametergrenze lief.
-      const where = `archived = 0 AND to_agent_instance IS NULL AND read_at IS NULL
-                       AND COALESCE(moved_to_house_at, received_at) < ?`;
-      group('archive_house', where, [iso(opts.houseArchiveMs)]);
-      if (opts.apply) this.db.prepare(`UPDATE messages SET archived = 1 WHERE ${where}`).run(iso(opts.houseArchiveMs));
-    }
-
-    // 4. altes Archiv monatsweise auslagern, erst nach bestätigtem Export entfernen
+    // CR #375 Runde 3: Das Auslagern laeuft VOR den Archivschritten. Vorher setzten die
+    // Schritte 1 bis 3 `archived = 1`, und Schritt 4 griff dieselben Zeilen im selben Lauf
+    // auf, exportierte und loeschte sie — ohne dass die Vorschau sie je genannt haette.
+    // Jetzt stimmen Vorschau und Ausfuehrung ueberein, und frisch archivierte Post bleibt
+    // mindestens bis zum naechsten Lauf in der Datenbank.
+    // Schritt A (CR #375 Runde 3 vorgezogen): altes Archiv monatsweise auslagern,
+    // erst nach bestätigtem Export entfernen
     if (opts.exportAfterMs > 0) {
       // nur ganze Monate, deren Ende vor der Grenze liegt → je Monat genau ein Export
       const cutoff = new Date(now - opts.exportAfterMs);
@@ -954,6 +928,61 @@ export class AgentInbox {
         }
       }
     }
+
+    // Schritt B: flüchtige Postfächer auflösen
+    if (opts.ephemeralGraceMs > 0) {
+      const stale = (
+        this.db
+          .prepare(`SELECT name FROM mailboxes WHERE kind = 'ephemeral' AND dissolved_at IS NULL AND last_seen_at < ?`)
+          .all(iso(opts.ephemeralGraceMs)) as Array<{ name: string }>
+      )
+        .map((r) => r.name)
+        .filter((n) => !(opts.isOnline?.(n) ?? false));
+      for (const name of stale) {
+        const unread = this.db
+          .prepare(`SELECT COUNT(*) AS n, ${sizeExpr} AS b FROM messages WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NULL`)
+          .get(name) as { n: number; b: number | null };
+        const read = this.db
+          .prepare(`SELECT COUNT(*) AS n, ${sizeExpr} AS b FROM messages WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NOT NULL`)
+          .get(name) as { n: number; b: number | null };
+        report.dissolved_mailboxes.push(name);
+        if (unread.n > 0) report.steps.push({ step: 'dissolve_ephemeral', mailbox: name, count: unread.n, bytes: unread.b ?? 0, target: 'haus' });
+        if (read.n > 0) report.steps.push({ step: 'dissolve_ephemeral', mailbox: name, count: read.n, bytes: read.b ?? 0, target: 'archiv' });
+        if (opts.apply) {
+          this.db.transaction(() => {
+            // CR #375: `moved_to_house_at` setzen, damit Schritt 3 ab hier rechnet und
+            // nicht ab dem alten `received_at` — sonst waere die gerettete Post schon
+            // im naechsten Lauf archiviert, bevor jemand sie sehen konnte.
+            this.db
+              .prepare(`UPDATE messages SET moved_from_instance = to_agent_instance, to_agent_instance = NULL,
+                               moved_to_house_at = ?
+                         WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NULL`)
+              .run(new Date(now).toISOString(), name);
+            this.db.prepare(`UPDATE messages SET archived = 1 WHERE to_agent_instance = ? AND archived = 0`).run(name);
+            this.db.prepare(`UPDATE mailboxes SET dissolved_at = ? WHERE name = ?`).run(new Date(now).toISOString(), name);
+          })();
+        }
+      }
+    }
+
+    // Schritt C: gelesene Post → Archiv
+    if (opts.readArchiveMs > 0) {
+      const where = `archived = 0 AND read_at IS NOT NULL AND read_at < ?`;
+      group('archive_read', where, [iso(opts.readArchiveMs)]);
+      if (opts.apply) this.db.prepare(`UPDATE messages SET archived = 1 WHERE ${where}`).run(iso(opts.readArchiveMs));
+    }
+
+    // Schritt D: Hausbriefkasten, lange ungelesen → Archiv
+    if (opts.houseArchiveMs > 0) {
+      // CR #375: Die Frist laeuft ab dem Eingang ODER, fuer gerettete Post, ab dem
+      // Zeitpunkt der Rettung. Das ersetzt die frühere `NOT IN`-Liste, die nur den
+      // laufenden Aufruf schuetzte und gegen SQLites Parametergrenze lief.
+      const where = `archived = 0 AND to_agent_instance IS NULL AND read_at IS NULL
+                       AND COALESCE(moved_to_house_at, received_at) < ?`;
+      group('archive_house', where, [iso(opts.houseArchiveMs)]);
+      if (opts.apply) this.db.prepare(`UPDATE messages SET archived = 1 WHERE ${where}`).run(iso(opts.houseArchiveMs));
+    }
+
     return report;
   }
 

@@ -110,3 +110,30 @@ hier offengelegt: ein vorhandenes Elternverzeichnis zählt nicht mehr, und der z
 archiviert gerettete Post nicht mehr (erst 91 Tage nach der Rettung).
 
 **Runde 3 steht aus.** Kein Merge — Christians Gate.
+
+## CR-Nacharbeit (Runde 3, 2026-12-14 20:05 MEZ)
+
+**Runde 3: CHANGES REQUESTED — HIGH 0 / MEDIUM 3 / LOW 3 / NIT 2.** Kein HIGH mehr; die drei MEDIUM
+trafen wieder Teile meiner eigenen Nacharbeit.
+
+| Befund Runde 3 | Behebung |
+|---|---|
+| **M** `resolveExportDir` — unnormalisierte `startsWith`-Prüfung (`AI_ROOT` mit Schrägstrich am Ende, `//`, `.`-Segmente) umging den Sentinel, und ein konfigurierter Mountpoint **außerhalb** der NAS-Wurzeln (z. B. `/mnt/Wissen/archiv`) existiert ungemountet als leerer Ordner | Pfad-Heuristik ersatzlos gestrichen. Ein konfiguriertes `export_dir` gilt nur noch, wenn darin die Markerdatei `.thinklocal-archiv` liegt. Eine Regel, unabhängig von Pfadform und Wurzel; der Default-Pfad behält den `CLAUDE.md`-Sentinel |
+| **M** `maintenance()` — Schritt 4 lagerte im selben Lauf die Post aus, die Schritt 1–3 gerade archiviert hatten; die Vorschau hatte sie nie genannt | Das Auslagern läuft jetzt **vor** den Archivschritten (A → B → C → D). Vorschau und Ausführung stimmen überein, frisch archivierte Post bleibt mindestens bis zum nächsten Lauf |
+| **M** `store()` — eine Zieladresse mit ungültiger Instanz (`…/instance/haus`) wurde still in den Hausbriefkasten umgeleitet, der Absender bekam `delivered` | Wird jetzt mit `rejected` abgelehnt. Die Umleitung aus Runde 2 war die falsche Antwort auf den richtigen Befund |
+| **LOW** `inbox:new` meldete den rohen Instanznamen aus der Zieladresse, auch wenn die Nachricht in den Hausbriefkasten umgeleitet wurde | `StoreResult.to_agent_instance` gibt das tatsächlich gespeicherte Postfach zurück; der Loopback-Pfad nutzt es |
+| **LOW** `POST /api/agent/register` prüfte `instance_id` nicht gegen `isValidMailboxName` | ergänzt — sonst stand `haus` in Registry, Agent-Card und Postfach-Übersicht und wurde danach von jeder Inbox-Route mit 400 abgewiesen |
+| **LOW** `moved_to_house_at` fehlte in `legacyView()`, `mailboxView()` und `InboxMessage` | ergänzt |
+| **NIT** Kommentare und Tool-Beschreibung sprachen weiter von „globalem Status" / „globales Altverhalten" | auf den `(legacy)`-Zustand aktualisiert |
+| **NIT** Fehlermeldung für `to_agent`/`from_agent` nannte nur die Regex, nicht die reservierten Namen | an `validateInstanceParam` angeglichen |
+
+**Nachgezogene Doku:** `config/daemon.toml` erklärt die Markerdatei, die ADR bekommt drei Nachträge zur
+Müllsammlung, einen neuen Punkt 12 zu reservierten Namen, und der von Runde 1 gemeldete Widerspruch
+zwischen ADR-Punkt 8 („ohne Zähler") und Punkt 11 („zeigt ungelesene Nachrichten") ist aufgelöst.
+
+**Suite:** 157 Dateien / 2260 Tests grün; die Regressionsdatei trägt 22 Fälle, darunter zwei neue für die
+geänderte Schrittfolge (frisch archivierte Post wird nicht im selben Lauf ausgelagert; Vorschau und
+Ausführung nennen dieselben Kandidaten). Drei Erwartungen folgen dem schärferen Vertrag — offengelegt:
+Marker statt bloßer Ordnerexistenz (zwei Stellen) und `rejected` statt Umleitung in den Hausbriefkasten.
+
+**Runde 4 steht aus.** Kein Merge — Christians Gate.
