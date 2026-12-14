@@ -297,3 +297,28 @@ eslint-Fehler.
 
 **Damit steht: der Code hat APPROVE.** Offen ist nur noch ein Lauf über die Nacharbeit der Runde 7 selbst
 (zwei Testfälle und Doku). Kein Merge — Christians Entscheidung.
+
+## CR-Nacharbeit (Runde 8 — Lauf über die Runde-7-Nacharbeit, 2026-12-14 22:20 MEZ)
+
+**APPROVE — HIGH 0 / MEDIUM 0 / LOW 3 / NIT 1.** Der Reviewer hat beide neuen Testfälle einzeln geprüft und
+als tautologiefrei bestätigt („Test 1 schlägt fehl, wenn `runInboxCleanup` die initiale Markerprüfung
+verliert; Test 2 schlägt fehl, wenn `makeFileExporter` `stillReachable` ignoriert oder `maintenance` trotz
+Exporter-Fehler löscht").
+
+| Befund | Behebung |
+|---|---|
+| **LOW** Die **Übergabe** des `stillReachable`-Hakens von `runInboxCleanup` an `makeFileExporter` blieb ungetestet: Test 1 ruft `runInboxCleanup` ohne Ausfall zwischen Monaten, Test 2 verdrahtet den Rückruf selbst — fiele das dritte Argument in `runInboxCleanup` weg, blieben beide grün | Dritter Fall über einen neuen `exists`-Haken in `CleanupDeps` (in der Produktion `existsSync`, dieselbe Naht, die `resolveExportDir` schon hat). **Per Mutation geprüft:** Argument entfernt → genau dieser Test wird rot, die anderen bleiben grün |
+| **LOW** `CHANGES.md` führte die NIT-Summe der Runde 6 weiter als `NIT 2`, während `COMPLIANCE-TABLE.md` und `changes/` schon auf `NIT 3` korrigiert waren | angeglichen |
+| **LOW** „Nicht angefasst" sagte, die Änderungen unter `packages/daemon/src/` seien „die CR-Nacharbeit dieses PRs und nichts darüber hinaus" — die Zeile deckt aber den ganzen PR ab, also Slice **samt** Nacharbeit | präzisiert |
+| **NIT** Der Compliance-Zeitstempel in `CHANGES.md` stand auf 21:30, der Text meldete schon den Runde-7-Stand | nachgezogen |
+
+**Zur Offenheit:** Der Reviewer konnte zwei Dinge aus dem Diff heraus nicht entscheiden und hat sie als
+offen markiert: ob die genannten Messwerte stimmen (157 Dateien, Testzahl, `tsc`, die 231 vorbestehenden
+eslint-Fehler, der PR-Umfang 28 Dateien / +3697 / −132) und ob eine Non-Null-Assertion im neuen Test einen
+eslint-Fehler erzeugt. Die Messwerte sind lokal erhoben; die Assertion ist durch `String(...)` ersetzt, der
+eslint-Lauf über die berührten Dateien meldet keinen neuen Fehler.
+
+**Suite:** 157 Dateien / 2280 Tests grün; Regressionsdatei 40 Fälle. `tsc` sauber.
+
+**Stand:** Code APPROVE (Runde 7), Nacharbeit APPROVE (Runde 8). Ungeprüft ist nur noch diese letzte
+Kosmetik-Nacharbeit. Kein Merge — Christians Entscheidung.

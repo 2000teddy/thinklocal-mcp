@@ -159,12 +159,20 @@ export interface CleanupDeps {
   audit?: (details: string) => void;
   /** Für Tests überschreibbar. */
   exportDir?: string | null;
+  /**
+   * CR #375 Runde 8: Dateiprüfung für `resolveExportDir` — in der Produktion `existsSync`.
+   * Mit diesem Haken lässt sich prüfen, dass der Erreichbarkeits-Rückruf WIRKLICH von hier an
+   * `makeFileExporter` durchgereicht wird; ohne ihn blieben beide TOCTOU-Tests auch dann grün,
+   * wenn das dritte Argument hier wegfiele.
+   */
+  exists?: (p: string) => boolean;
   now?: number;
 }
 
 /** Ein Aufräumlauf (Vorschau oder Ausführung). */
 export function runInboxCleanup(deps: CleanupDeps, apply: boolean): MaintenanceReport & { export_dir: string | null; settings: DaemonConfig['inbox'] } {
-  const exportDir = deps.exportDir !== undefined ? deps.exportDir : resolveExportDir(deps.config, deps.hostname);
+  const exportDir =
+    deps.exportDir !== undefined ? deps.exportDir : resolveExportDir(deps.config, deps.hostname, deps.exists);
   const report = deps.inbox.maintenance({
     apply,
     ephemeralGraceMs: deps.config.ephemeral_grace_hours * HOUR,
@@ -175,7 +183,7 @@ export function runInboxCleanup(deps: CleanupDeps, apply: boolean): MaintenanceR
     exporter: exportDir
       ? makeFileExporter(exportDir, undefined, () =>
           // Nur wenn das Ziel wirklich aufgelöst wurde; ein Testüberschreiben prüft sich nicht selbst.
-          deps.exportDir !== undefined ? true : resolveExportDir(deps.config, deps.hostname) === exportDir,
+          deps.exportDir !== undefined ? true : resolveExportDir(deps.config, deps.hostname, deps.exists) === exportDir,
         )
       : undefined,
     now: deps.now,

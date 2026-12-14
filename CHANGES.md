@@ -53,7 +53,7 @@ bevor der Rundruf-Zweig lief. Behoben, dazu die Doku-Befunde (Altclient-Verhalte
 v4, Befundnummern, `[inbox]`-Platzierung) und eine vollständige Offenlegung der Runde-1-Befunde in
 `changes/`.
 **Runde 6** (vier Teile; Teil 2 — der Inbox-Kern — **APPROVE**, Teil 1 und 3 CHANGES REQUESTED, zusammen
-HIGH 0 / MEDIUM 5 / LOW 5 / NIT 2) traf erneut die Nacharbeit: der Rundruf-Fix aus Runde 5 war
+HIGH 0 / MEDIUM 5 / LOW 5 / NIT 3) traf erneut die Nacharbeit: der Rundruf-Fix aus Runde 5 war
 unvollständig (`…/agent/*/instance/*` blieb unerreichbar) und hatte drei neue Löcher geöffnet — ein
 Rundruf an einen fremden Rechner wurde still lokal zugestellt, eine kanonische Knoten-URI baute
 Zieladressen ohne Agententyp, und ohne lokale Registry endete er in HTTP 500 statt 400. Alles behoben und
@@ -64,9 +64,9 @@ auch ohne jede TOCTOU-Prüfung grün, ersetzt durch zwei tragfähige Fälle; Dok
 Befunde trafen die COMPLIANCE-Zeile #375 (PC-Nachweis noch vom Doku-Commit, „eslint ohne Fehler“,
 „vier Teile“ ohne Teil 4, eine behauptete Korrektur, die im CO-Block nicht vollzogen war) und sind
 eingearbeitet. Tests: 2279 grün (39 Regressionstests).
-**Compliance** (Stand 2026-12-14 21:30, nachgeführt): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️
+**Compliance** (Stand 2026-12-14 22:20, nachgeführt): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️
 (`pal:consensus` PATH-gesperrt, Ersatz: ADR-005a, begleitend zum Code entstanden), CG n/a, TS ✅
-(157 Dateien / 2279 Tests lokal grün, `tsc --noEmit` sauber), **CR ⏳** (sieben Runden gelaufen; der Code
+(157 Dateien / 2280 Tests lokal grün, `tsc --noEmit` sauber), **CR ⏳** (sieben Runden gelaufen; der Code
 hat im Bestätigungslauf APPROVE, ein Lauf über die Nacharbeit der Runde 7 steht aus — jede Runde fand noch etwas), PC ⚠️ (`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen,
 Secret-Scan ohne Treffer), DO ✅. Die anfangs fehlende Zeile hatte das Gate „Check COMPLIANCE-TABLE.md
 updated“ (`ci.yml:105–117`) auf FAILURE und PR #375 auf `BLOCKED` gehalten; das Gate ist seit `494b3e3`

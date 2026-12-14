@@ -471,6 +471,38 @@ describe('CR #375 Runde 5 — die Runde-4-Nachbesserungen bekommen ihre Tests', 
     expect(inbox.findByMessageId('m1')).toBeUndefined();
   });
 
+  it('runInboxCleanup reicht die Erreichbarkeitspruefung bis zum Exporter durch', () => {
+    // CR #375 Runde 8: Der Befund war, dass die ÜBERGABE des `stillReachable`-Hakens von
+    // `runInboxCleanup` an `makeFileExporter` ungetestet blieb — fiele das dritte Argument dort
+    // weg, waeren die beiden anderen Faelle weiter gruen. Hier faellt die Pruefung ueber den
+    // `exists`-Haken aus, nachdem der erste Monat geschrieben ist.
+    const out = join(tmp, 'archiv3');
+    mkdirSync(out, { recursive: true });
+    const marker = join(out, EXPORT_DIR_MARKER);
+    writeFileSync(marker, '');
+    put('m1', null, 900, true);
+    put('m2', null, 830, true);
+    const raw = inbox as unknown as { db: { prepare: (q: string) => { run: (...a: unknown[]) => void } } };
+    raw.db.prepare(`UPDATE messages SET archived = 1`).run();
+    let checks = 0;
+    const r = runInboxCleanup(
+      {
+        inbox,
+        config: { ...CLEANUP_CFG, export_dir: out },
+        hostname: 'm6',
+        // 1. Aufruf: Ziel aufloesen. 2. Aufruf: Pruefung vor Monat 1 → noch da.
+        // Ab dem 3.: Mount weg.
+        exists: (pfad) => (pfad === marker ? ++checks < 3 : existsSync(pfad)),
+        audit: () => undefined,
+      },
+      true,
+    );
+    expect(r.export_dir).toBe(out);
+    expect(r.exported_files).toHaveLength(1);
+    expect(r.export_skipped).toMatch(/nicht mehr erreichbar/);
+    expect(['m1', 'm2'].filter((id) => inbox.findByMessageId(id) !== undefined)).toHaveLength(1);
+  });
+
   it('bricht das Ziel zwischen zwei Monaten weg, bleibt der zweite Monat in der DB', () => {
     // CR #375 Runde 7: Der Vorgaengertest loeste den Ausfall ueber den `audit`-Rueckruf aus —
     // der laeuft erst NACH dem Lauf, also nie zwischen den Monaten, und seine Zusicherung war
@@ -506,7 +538,7 @@ describe('CR #375 Runde 5 — die Runde-4-Nachbesserungen bekommen ihre Tests', 
       exporter: wrapped as unknown as Parameters<typeof inbox.maintenance>[0]['exporter'],
     });
     expect(r.exported_files).toHaveLength(1); // genau ein Monat ausgelagert
-    expect(existsSync(r.exported_files[0]!.file)).toBe(true);
+    expect(existsSync(String(r.exported_files[0]?.file))).toBe(true);
     expect(r.export_skipped).toMatch(/nicht mehr erreichbar/);
     const remaining = ['m1', 'm2'].filter((id) => inbox.findByMessageId(id) !== undefined);
     expect(remaining).toHaveLength(1); // der zweite Monat bleibt in der DB
