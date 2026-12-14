@@ -36,6 +36,7 @@ import { registerDashboardApi } from './dashboard-api.js';
 import { registerInboxApi } from './inbox-api.js';
 import { isAddressedToSelf } from './spiffe-uri.js';
 import { collectMailboxes } from './mailboxes.js';
+import { runInboxCleanup } from './inbox-cleanup.js';
 import { AgentRegistry } from './agent-registry.js';
 import { registerAgentApi } from './agent-api.js';
 import { WakeCoalescer, registerWakeEmitter, type WakeEventBus } from './wake-contract.js';
@@ -748,7 +749,12 @@ async function main(): Promise<void> {
     // ADR-005a: Agenten-Postfächer für Peers (discover_peers). Closure wird erst zur
     // Request-Zeit aufgerufen → agentRegistry/agentInbox sind dann initialisiert.
     getMailboxes: () =>
-      collectMailboxes(agentRegistry, agentInbox).mailboxes.map((m) => ({ name: m.mailbox, online: m.online })),
+      collectMailboxes(agentRegistry, agentInbox).mailboxes.map((m) => ({
+        name: m.mailbox,
+        online: m.online,
+        kind: m.kind,
+        last_seen_at: m.last_seen_at,
+      })),
     // ADR-022: tolerante, PeerID-gekeyte Auflösung (behebt Root-Cause (a) des
     // SKILL_ANNOUNCE-403 „Unknown sender"). Auflösung via mesh, nicht via
     // OS-/Hostname-URI. Siehe MeshManager.resolvePeerPublicKey.
@@ -967,7 +973,8 @@ async function main(): Promise<void> {
                 message_id: msg.message_id,
                 received_at: new Date().toISOString(),
                 status: 'delivered',
-                reason: result.status === 'duplicate' ? 'already in inbox' : undefined,
+                // ADR-005a: z. B. „Empfänger beendet, in Hausbriefkasten verschoben"
+                reason: result.status === 'duplicate' ? 'already in inbox' : result.reason,
               };
               // SECURITY (GPT-5.4 retro LOW): nur fresh deliveries auditieren,
               // nicht Duplikate — sonst wird das Audit-Log unnoetig noisy.
@@ -1234,7 +1241,45 @@ async function main(): Promise<void> {
     daemonSpiffeUri: selfIdentityUri,
     inboxSchemaVersion: 1,
     log,
+    // ADR-005a: Postfach-Register für Übersicht und Müllsammlung
+    onMailboxSeen: (mailbox, kind, agentType) => agentInbox.touchMailbox(mailbox, kind, agentType),
   });
+
+  // ADR-005a: Müllsammlung/Archiv der Agenten-Postfächer (Fristen in config.inbox, 0 = aus).
+  const runInboxCleanupNow = (apply: boolean) =>
+    runInboxCleanup(
+      {
+        inbox: agentInbox,
+        config: config.inbox,
+        hostname: config.daemon.hostname,
+        isOnline: (mailbox) => agentRegistry.get(mailbox) !== undefined,
+        audit: (details) => audit.append('INBOX_CLEANUP', selfIdentityUri, details),
+      },
+      apply,
+    );
+  let inboxCleanupTimer: ReturnType<typeof setInterval> | null = null;
+  let inboxCleanupFirst: ReturnType<typeof setTimeout> | null = null;
+  if (config.inbox.cleanup_interval_minutes > 0) {
+    const tick = (): void => {
+      try {
+        const r = runInboxCleanupNow(true);
+        if (r.steps.length > 0 || r.export_skipped) {
+          log.info(
+            { steps: r.steps.length, dissolved: r.dissolved_mailboxes.length, exported: r.exported_files.length, export_skipped: r.export_skipped },
+            '[inbox-cleanup] Aufräumlauf',
+          );
+        }
+      } catch (err) {
+        log.warn({ err }, '[inbox-cleanup] Aufräumlauf fehlgeschlagen (non-fatal)');
+      }
+    };
+    // Erster Lauf erst nach 10 min: laufende Agenten haben sich dann nach einem Neustart
+    // wieder gemeldet und werden nicht versehentlich als verwaist behandelt.
+    inboxCleanupFirst = setTimeout(tick, 10 * 60_000);
+    inboxCleanupFirst.unref();
+    inboxCleanupTimer = setInterval(tick, config.inbox.cleanup_interval_minutes * 60_000);
+    inboxCleanupTimer.unref();
+  }
 
   // 8c3. Agent-to-Agent Messaging API
   registerInboxApi(cardServer.getServer(), {
@@ -1250,6 +1295,7 @@ async function main(): Promise<void> {
     eventBus,
     agentRegistry,
     pairingStore,
+    runCleanup: (apply) => runInboxCleanupNow(apply),
     onSent: (messageId, to) => {
       audit.append('AGENT_MESSAGE_TX', to, messageId);
       eventBus.emit('audit:new', {
@@ -1771,6 +1817,8 @@ async function main(): Promise<void> {
     mesh.stopHeartbeatLoop();
     taskManager.stop();
     agentRegistry.stop();
+    if (inboxCleanupTimer) clearInterval(inboxCleanupTimer);
+    if (inboxCleanupFirst) clearTimeout(inboxCleanupFirst);
     capActivation.close();
     vault.close();
     agentInbox.close();

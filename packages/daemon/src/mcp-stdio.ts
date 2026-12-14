@@ -40,7 +40,7 @@ import {
 } from './mcp-proxy-client.js';
 import { parseRuntimeMode } from './runtime-mode.js';
 import { chooseTargetAgent, type PeerLoad, type PeerEntry } from './peer-selection.js';
-import { startHeartbeat, resolveMailboxName, type HeartbeatHandle } from './agent-heartbeat.js';
+import { startHeartbeat, resolveMailbox, type HeartbeatHandle } from './agent-heartbeat.js';
 
 const DATA_DIR = process.env['TLMCP_DATA_DIR'] ?? getDefaultDataDir();
 const DAEMON_PORT = Number(process.env['TLMCP_PORT'] ?? '9440');
@@ -52,10 +52,11 @@ const DAEMON_URL = process.env['TLMCP_DAEMON_URL']
 // Der Postfachname ist zugleich die instance_id in der Agent-Registry. Er bleibt über
 // Neustarts gleich (`codex`, `claude-code`, `hermes`, `administrator`, `claude-hausmusik`),
 // damit Post an einen gerade nicht laufenden Agenten liegen bleibt und adressierbar ist.
-const AGENT_TYPE = /^[A-Za-z0-9._-]{1,64}$/.test(process.env['TLMCP_AGENT_TYPE'] ?? '')
-  ? (process.env['TLMCP_AGENT_TYPE'] as string)
-  : 'claude-code';
-const MAILBOX = resolveMailboxName(process.env);
+// Fest mit TLMCP_AGENT_NAME, sonst flüchtig (<typ>-<8 Hex>, Müllsammlung nach Schonfrist).
+const MAILBOX_INFO = resolveMailbox(process.env);
+const AGENT_TYPE = MAILBOX_INFO.agentType;
+const MAILBOX = MAILBOX_INFO.name;
+const MAILBOX_KIND = MAILBOX_INFO.kind;
 const INSTANCE_ID = MAILBOX;
 let heartbeatHandle: HeartbeatHandle | null = null;
 
@@ -106,7 +107,7 @@ server.tool(
     } catch {
       local = null; // aelterer Daemon ohne ADR-005a
     }
-    const out = { self: { mailbox: MAILBOX, agent_type: AGENT_TYPE }, local_mailboxes: local, ...data };
+    const out = { self: { mailbox: MAILBOX, kind: MAILBOX_KIND, agent_type: AGENT_TYPE }, local_mailboxes: local, ...data };
     return { content: [{ type: 'text' as const, text: JSON.stringify(out, null, 2) }] };
   },
 );
@@ -266,6 +267,16 @@ server.tool(
     if (from) params.push(`from=${encodeURIComponent(from)}`);
     const data = (await fetchDaemon(`/api/inbox/unread?${params.join('&')}`)) as Record<string, unknown>;
     return { content: [{ type: 'text' as const, text: JSON.stringify({ my_mailbox: MAILBOX, ...data }, null, 2) }] };
+  },
+);
+
+server.tool(
+  'inbox_cleanup',
+  'Muell leeren in den Postfaechern dieses Rechners: verwaiste fluechtige Postfaecher aufloesen (ungelesene Post -> Hausbriefkasten), gelesene Post nach Frist archivieren, lange ungelesene Hausbriefkasten-Post archivieren, altes Archiv monatsweise aufs NAS auslagern. OHNE apply=true nur Vorschau mit Anzahl und Groesse je Postfach. Jede Ausfuehrung steht im Audit-Log.',
+  { apply: z.boolean().optional().describe('true = wirklich ausfuehren; Standard: nur Vorschau') },
+  async ({ apply }) => {
+    const data = await postDaemon('/api/inbox/cleanup', { apply: apply === true });
+    return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
   },
 );
 
@@ -565,6 +576,7 @@ async function registerWithDaemon(): Promise<number> {
       body: {
         agent_type: AGENT_TYPE,
         instance_id: INSTANCE_ID,
+        mailbox_kind: MAILBOX_KIND,
         metadata: { pid: process.pid, started_at: new Date().toISOString() },
       },
     });

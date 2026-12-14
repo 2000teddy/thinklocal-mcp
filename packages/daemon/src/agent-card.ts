@@ -39,7 +39,7 @@ export interface AgentCard {
      * ADR-005a: Postfächer der Agenten auf diesem Knoten (`codex`, `claude-code`, …),
      * `online` = gerade registriert. Optional — ältere Peers senden/lesen es nicht.
      */
-    mailboxes?: Array<{ name: string; online: boolean }>;
+    mailboxes?: Array<{ name: string; online: boolean; kind?: 'fixed' | 'ephemeral' | null; last_seen_at?: string | null }>;
     skills: string[];
     services: unknown[];
     connectors: string[];
@@ -150,7 +150,7 @@ export interface AgentCardServerOptions {
    */
   getNodeResources?: () => NodeResourceRecord | undefined;
   /** ADR-005a: Postfächer der lokalen Agenten für `capabilities.mailboxes`. Optional. */
-  getMailboxes?: () => Array<{ name: string; online: boolean }>;
+  getMailboxes?: () => Array<{ name: string; online: boolean; kind?: 'fixed' | 'ephemeral' | null; last_seen_at?: string | null }>;
   /** Map von bekannten Peer-Public-Keys (agentId → PEM) für Signaturprüfung */
   getPeerPublicKey?: (agentId: string) => string | undefined;
   /**
@@ -485,7 +485,7 @@ export class AgentCardServer {
   }
 
   /** ADR-005a: Postfachliste fehlertolerant (eine kaputte Quelle legt die Card nicht lahm). */
-  private safeMailboxes(): Array<{ name: string; online: boolean }> {
+  private safeMailboxes(): Array<{ name: string; online: boolean; kind?: 'fixed' | 'ephemeral' | null; last_seen_at?: string | null }> {
     try {
       return this.opts.getMailboxes?.() ?? [];
     } catch (err) {

@@ -266,7 +266,7 @@ describe('ADR-005a Schema v4', () => {
       expect(claude.map((m) => m.message_id).sort()).toEqual(['alt-gelesen', 'alt-ungelesen']);
       expect(inbox.unreadCount({ forInstance: 'claude-code' })).toBe(1);
       expect(inbox.unreadCount({ forInstance: 'codex' })).toBe(1);
-      expect(inbox.listMailboxes()).toEqual([{ mailbox: null, total: 2, unread: 1 }]);
+      expect(inbox.listMailboxes()).toEqual([expect.objectContaining({ mailbox: null, total: 2, unread: 1 })]);
     } finally {
       inbox.close();
     }

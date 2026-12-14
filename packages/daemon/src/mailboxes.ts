@@ -13,6 +13,9 @@ import type { AgentInbox } from './agent-inbox.js';
 export interface MailboxInfo {
   mailbox: string;
   online: boolean;
+  /** `fixed` bleibt, `ephemeral` wird nach Schonfrist aufgelöst; null = nur Post, nie angemeldet. */
+  kind: 'fixed' | 'ephemeral' | null;
+  last_seen_at: string | null;
   agent_type: string | null;
   total: number;
   unread: number;
@@ -27,6 +30,8 @@ export function collectMailboxes(
     byName.set(inst.instanceId, {
       mailbox: inst.instanceId,
       online: true,
+      kind: null,
+      last_seen_at: new Date(inst.lastHeartbeatAt).toISOString(),
       agent_type: inst.agentType,
       total: 0,
       unread: 0,
@@ -41,10 +46,15 @@ export function collectMailboxes(
     const e = byName.get(row.mailbox) ?? {
       mailbox: row.mailbox,
       online: false,
-      agent_type: null,
+      kind: null,
+      last_seen_at: row.last_seen_at,
+      agent_type: row.agent_type,
       total: 0,
       unread: 0,
     };
+    e.kind = row.kind;
+    if (!e.online) e.last_seen_at = row.last_seen_at;
+    e.agent_type = e.agent_type ?? row.agent_type;
     e.total = row.total;
     e.unread = row.unread;
     byName.set(row.mailbox, e);

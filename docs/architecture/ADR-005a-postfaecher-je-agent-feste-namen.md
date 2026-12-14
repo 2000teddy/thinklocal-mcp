@@ -1,7 +1,8 @@
-# ADR-005a — Postfächer je Agent mit festen, lesbaren Namen
+# ADR-005a — Postfächer je Agent: feste und flüchtige Postfächer, mit Müllsammlung
 
-**Status:** Proposed — Namensentscheidung liegt Christian vor (Empfehlung: feste Namen). Code gebaut und getestet, **nicht** ausgerollt.
+**Status:** Accepted — Christian, 14.12.2026, 18:15 Uhr MEZ („Ja, so bauen": feste und flüchtige Postfächer kombiniert, mit Müllsammlung; Nachtrag „Archiv archivieren/löschen"). Code gebaut und getestet, **nicht** ausgerollt; Rollout und Daemon-Neustart brauchen ein eigenes OK.
 **Datum:** 14.12.2026, 18:17 Uhr MEZ
+**Geändert:** 14.12.2026, 18:32 Uhr MEZ (kombiniertes Modell, Müllsammlung, Archivexport)
 **Autor:** Claude Code (Opus 5.5), Mac mini M6, im Auftrag von Christian („Ja, bauen", 14.12.2026, 18:03 Uhr MEZ)
 **Ändert:** [ADR-005](ADR-005-per-agent-inbox.md), Abschnitte „InstanceId Generierung", Konsensus-Anpassung 2 (NULL-Fallback) und 3 (UUIDv4)
 **Grundlage:** TH01-Bericht `hermes/reports/thinklocal-m6-adr005-offline-2026-11-18.md`, Befunde B1–B5
@@ -24,13 +25,14 @@ Der TH01-Bericht vom 18.11.2026 hat drei Blocker am Code belegt:
 
 ## Entscheidung
 
-1. **Fester, lesbarer Postfachname statt UUIDv4 je Start.** Der Name ist zugleich die `instance_id`:
-   `codex`, `claude-code`, `hermes`, `administrator`, optional je Sitzung über `TLMCP_AGENT_NAME`
-   (z. B. `claude-hausmusik`). Reihenfolge in mcp-stdio: `TLMCP_AGENT_NAME` → `TLMCP_AGENT_TYPE` → `claude-code`.
-   Grund: Post an einen gerade nicht laufenden Agenten muss liegen bleiben und vorher adressierbar sein
-   („Hat Administrator auf .52 die Nachricht bekommen?"). Mit UUIDv4 je Start ginge Post an eine beendete
-   Sitzung ins Leere, und niemand kennt die Adresse im Voraus. Claude-Code-Sitzungen ohne eigenen Namen
-   teilen sich `claude-code` — getrennt von Codex.
+1. **Zwei Arten Postfach (Christian: „beides kombinieren").** Der Name ist zugleich die `instance_id`.
+   - **Fest:** `TLMCP_AGENT_NAME` gesetzt — `codex`, `hermes`, `administrator` oder benannte Sitzungen
+     (z. B. `claude-hausmusik`). Bleibt bestehen, auch wenn der Agent nicht läuft, ist vorher bekannt und
+     adressierbar („Hat Administrator auf .52 die Nachricht bekommen?").
+   - **Flüchtig:** ohne Namen — `<agenttyp>-<8 Hex>` (z. B. `claude-code-1fce80b4`), neu je Start, mit Heartbeat.
+     Parallele, unbenannte Claude-Sitzungen lesen sich so nicht gegenseitig die Post weg.
+   mcp-stdio meldet die Art (`mailbox_kind`) bei der Registrierung; der Daemon führt ein Postfach-Register
+   (Tabelle `mailboxes`: Art, zuletzt gesehen, aufgelöst). Ein festes Postfach wird nie zum flüchtigen herabgestuft.
 2. **Adresse:** `spiffe://thinklocal/host/<Knoten-Kennung>/agent/<typ>/instance/<name>`; Knoten-Kennung
    ist die PeerID (kanonische Knoten) bzw. die stableNodeId (Legacy). `send_message_to_peer` nimmt
    zusätzlich `to_agent: "<name>"` mit der Rechner-URI als `to`.
@@ -51,6 +53,23 @@ Der TH01-Bericht vom 18.11.2026 hat drei Blocker am Code belegt:
    (Namen + online, ohne Zähler) → `discover_peers` zeigt die Agenten je Rechner.
 9. **Broadcast** `…/agent/<typ>/instance/*` erreicht nur Instanzen dieses Typs (Befund B3 des Berichts).
 
+10. **Müllsammlung** (Daemon, alle Zahlen in `[inbox]` der Konfiguration bzw. `TLMCP_INBOX_*`, 0 = Schritt aus):
+    | Schritt | Standard | Wirkung |
+    |---|---|---|
+    | flüchtiges Postfach auflösen | 24 h ohne Heartbeat | ungelesene Post → Hausbriefkasten (Herkunft in `moved_from_instance`), gelesene → Archiv |
+    | gelesene Post archivieren | 30 Tage | jedes Postfach |
+    | Hausbriefkasten archivieren | 90 Tage ungelesen | |
+    | Archiv auslagern | älter als 365 Tage | je Monat `<JJJJ-MM>.jsonl.gz` nach `AI/99_Scripts_and_Backups/thinklocal_archiv/<rechner>/`, Datei wird zurückgelesen und geprüft, erst dann aus der DB entfernt |
+    - Post an ein bereits aufgelöstes Postfach landet im Hausbriefkasten; der Absender bekommt den Grund
+      „Empfänger beendet, in Hausbriefkasten verschoben". Meldet sich das Postfach wieder, wird es wiederbelebt.
+    - Nichts wird gelöscht außer nach bestätigtem Export; Exportdateien werden nie überschrieben und nie
+      gelöscht (das macht Christian selbst). Ohne erreichbares Ziel (NAS) wird nichts entfernt.
+    - Automatisch alle 60 min (erster Lauf 10 min nach Start). Von Hand: MCP-Werkzeug `inbox_cleanup` bzw.
+      `POST /api/inbox/cleanup` (lokal) — ohne `apply: true` nur Vorschau mit Anzahl und Größe je Postfach.
+    - Jede Ausführung schreibt Audit-Zeilen `INBOX_CLEANUP` („wie viele Nachrichten von wo nach wo").
+11. **Übersicht je Rechner:** `GET /api/inbox/mailboxes` und `discover_peers` zeigen je Postfach Art,
+    online, zuletzt gesehen und ungelesene Nachrichten.
+
 ## Grenzen (bewusst)
 
 - Der Postfachname ist **nicht** zertifikatsbestätigt (wie schon die Instanz in ADR-005). Ein lokaler
@@ -61,8 +80,10 @@ Der TH01-Bericht vom 18.11.2026 hat drei Blocker am Code belegt:
   Post an die Rechner-URI ohne `to_agent` funktioniert mit allen Versionen (landet im Hausbriefkasten).
 - Altclients (mcp-stdio vor ADR-005a, bis zum Neustart der jeweiligen Sitzung) markieren
   Hausbriefkasten-Post weiterhin global als gelesen. Das endet, sobald alle Sitzungen neu gestartet sind.
-- Codex, Hermes und Administrator melden sich erst nach Konfigurationsänderung (`TLMCP_AGENT_TYPE`/
-  `TLMCP_AGENT_NAME` im jeweiligen MCP-Eintrag) unter eigenem Namen; bis dahin heißen sie `claude-code`.
+- Codex, Hermes und Administrator bekommen ihr festes Postfach erst mit `TLMCP_AGENT_NAME` im jeweiligen
+  MCP-Eintrag; bis dahin laufen sie mit einem flüchtigen Postfach.
+- Die Müllsammlung arbeitet mit dem globalen Gelesen-Status; im Hausbriefkasten gilt eine Nachricht erst als
+  gelesen, wenn ein Altclient sie global markiert hat — sonst greift die 90-Tage-Regel.
 
 ## Sicherheitsaudit (23.11.2026)
 
@@ -74,6 +95,7 @@ Die Agent-Card nennt nun Postfachnamen; das ist eine kleine zusätzliche Auskunf
 
 ## Rückweg
 
-Schema v4 ist rein additiv (eine Spalte, eine Tabelle). Eine ältere Daemon-Version liest eine v4-DB
+Schema v4 ist rein additiv (zwei Spalten, zwei Tabellen; eine v4-DB aus einem früheren Stand bekommt
+fehlende Teile beim Öffnen nachgezogen). Eine ältere Daemon-Version liest eine v4-DB
 unverändert (Test „Rückweg" in `adr005a-postfaecher.test.ts`); Status je Postfach geht dabei verloren,
 Nachrichten nicht. Zurück = alten Stand auschecken und Daemon neu starten.

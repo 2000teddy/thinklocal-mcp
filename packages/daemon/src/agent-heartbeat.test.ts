@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Christian — ThinkLocal/ThinkHub. Licensed under the Elastic License 2.0 (ELv2). See LICENSE.
 import { describe, it, expect, vi } from 'vitest';
-import { startHeartbeat, resolveMailboxName } from './agent-heartbeat.js';
+import { startHeartbeat, resolveMailbox } from './agent-heartbeat.js';
 
 const noTimer = {
   setIntervalFn: (() => ({ unref: () => undefined })) as unknown as typeof setInterval,
@@ -53,17 +53,26 @@ describe('ADR-005a Heartbeat (B2)', () => {
   });
 });
 
-describe('ADR-005a Postfachname', () => {
-  it('TLMCP_AGENT_NAME hat Vorrang', () => {
-    expect(resolveMailboxName({ TLMCP_AGENT_NAME: 'claude-hausmusik', TLMCP_AGENT_TYPE: 'claude-code' })).toBe(
-      'claude-hausmusik',
-    );
+describe('ADR-005a Postfach: fest oder flüchtig', () => {
+  it('TLMCP_AGENT_NAME → festes Postfach', () => {
+    expect(resolveMailbox({ TLMCP_AGENT_NAME: 'codex', TLMCP_AGENT_TYPE: 'codex' })).toEqual({
+      name: 'codex',
+      kind: 'fixed',
+      agentType: 'codex',
+    });
   });
-  it('sonst der Agententyp (codex)', () => {
-    expect(resolveMailboxName({ TLMCP_AGENT_TYPE: 'codex' })).toBe('codex');
+  it('ohne Namen → flüchtiges Postfach <typ>-<8 Hex>, neu je Start', () => {
+    expect(resolveMailbox({ TLMCP_AGENT_TYPE: 'claude-code' }, () => 'a1b2c3d4')).toEqual({
+      name: 'claude-code-a1b2c3d4',
+      kind: 'ephemeral',
+      agentType: 'claude-code',
+    });
+    const a = resolveMailbox({}).name;
+    const b = resolveMailbox({}).name;
+    expect(a).toMatch(/^claude-code-[0-9a-f]{8}$/);
+    expect(a).not.toBe(b);
   });
-  it('ungültige Namen fallen zurück, Standard ist claude-code', () => {
-    expect(resolveMailboxName({ TLMCP_AGENT_NAME: 'tmux:1%2' })).toBe('claude-code');
-    expect(resolveMailboxName({})).toBe('claude-code');
+  it('ungültige Namen gelten als nicht gesetzt', () => {
+    expect(resolveMailbox({ TLMCP_AGENT_NAME: 'tmux:1%2' }, () => 'x').kind).toBe('ephemeral');
   });
 });

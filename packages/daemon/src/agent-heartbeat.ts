@@ -13,6 +13,7 @@
  *
  * Reine Logik, Netz und Timer injizierbar → ohne Daemon testbar.
  */
+import { randomUUID } from 'node:crypto';
 
 export interface HeartbeatDeps {
   /** POST /api/agent/heartbeat → HTTP-Status. Wirft bei Transportfehler. */
@@ -67,14 +68,19 @@ export function startHeartbeat(deps: HeartbeatDeps): HeartbeatHandle {
 }
 
 /**
- * ADR-005a: Postfachname dieser mcp-stdio-Instanz bestimmen.
- * Reihenfolge: `TLMCP_AGENT_NAME` → `TLMCP_AGENT_TYPE` → `claude-code`.
- * Ungültige Werte (Zeichen außerhalb `[A-Za-z0-9._-]`, länger als 64) fallen auf den
- * nächsten Kandidaten zurück, statt den Start zu verhindern.
+ * ADR-005a (Christian, 14.12.2026: „beides kombinieren"): Postfach dieser mcp-stdio-Instanz.
+ *   - `TLMCP_AGENT_NAME` gesetzt (z. B. `codex`, `hermes`, `administrator`, `claude-hausmusik`)
+ *     → **festes** Postfach unter diesem Namen; bleibt bestehen, auch wenn der Agent nicht läuft.
+ *   - sonst → **flüchtiges** Postfach `<agenttyp>-<8 Hex>`, neu je Start; die Müllsammlung löst
+ *     es nach der Schonfrist ohne Heartbeat auf (ungelesene Post → Hausbriefkasten).
+ * Ungültige Namen (Zeichen außerhalb `[A-Za-z0-9._-]`, länger als 64) gelten als nicht gesetzt.
  */
-export function resolveMailboxName(env: Record<string, string | undefined>): string {
+export function resolveMailbox(
+  env: Record<string, string | undefined>,
+  random: () => string = () => randomUUID().replace(/-/g, '').slice(0, 8),
+): { name: string; kind: 'fixed' | 'ephemeral'; agentType: string } {
   const ok = (v: string | undefined): v is string => typeof v === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(v);
-  if (ok(env['TLMCP_AGENT_NAME'])) return env['TLMCP_AGENT_NAME'];
-  if (ok(env['TLMCP_AGENT_TYPE'])) return env['TLMCP_AGENT_TYPE'];
-  return 'claude-code';
+  const agentType = ok(env['TLMCP_AGENT_TYPE']) && env['TLMCP_AGENT_TYPE'].length <= 55 ? env['TLMCP_AGENT_TYPE'] : 'claude-code';
+  if (ok(env['TLMCP_AGENT_NAME'])) return { name: env['TLMCP_AGENT_NAME'], kind: 'fixed', agentType };
+  return { name: `${agentType}-${random()}`, kind: 'ephemeral', agentType };
 }

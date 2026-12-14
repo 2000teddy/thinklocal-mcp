@@ -78,6 +78,11 @@ export interface InboxApiDeps {
    * damit AGENT_MESSAGE_TX in das audit-log laeuft.
    */
   onSent?: (messageId: string, to: string) => void;
+  /**
+   * ADR-005a: Aufräumlauf (Vorschau oder Ausführung) für `POST /api/inbox/cleanup`.
+   * Fehlt er, antwortet die Route 501.
+   */
+  runCleanup?: (apply: boolean) => unknown;
 }
 
 interface SendBody {
@@ -208,6 +213,7 @@ function validateInstanceParam(
 }
 
 export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): void {
+  const { runCleanup } = deps;
   const { inbox, mesh, ownAgentId, ownInboxUris, ownPrivateKeyPem, tlsDispatcher, rateLimiter, log, eventBus, agentRegistry, pairingStore, onSent } = deps;
 
   /**
@@ -364,6 +370,7 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
         message_id: messageId,
         sent_at: payload.sent_at,
         inbox_status: result.status,
+        ...(result.reason !== undefined ? { inbox_reason: result.reason } : {}),
       };
     }
 
@@ -537,6 +544,8 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
           // ADR-005a: lesbare Zuordnung — Postfachname oder `haus` (an den Rechner allgemein / Altbestand)
           mailbox: m.to_agent_instance ?? 'haus',
           from_instance: m.from_agent_instance ?? null,
+          // ADR-005a: von der Müllsammlung aus diesem aufgelösten Postfach in den Hausbriefkasten verschoben
+          moved_from: m.moved_from_instance ?? null,
           subject: m.subject,
           body: tryParseJson(m.body),
           in_reply_to: m.in_reply_to,
@@ -614,6 +623,16 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     if (!recipientGate(body.message_id, forInstance, reply)) return;
     const ok = inbox.archive(body.message_id, forInstance);
     return { status: ok ? 'archived' : 'not_found', message_id: body.message_id };
+  });
+
+  // ---- POST /api/inbox/cleanup ----
+  // ADR-005a: Müll leeren. Ohne `apply: true` nur Vorschau (Anzahl und Größe je Postfach und Schritt).
+  server.post('/api/inbox/cleanup', async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!requireLocal(request, reply)) return;
+    if (!checkRate(request, reply, 'cleanup')) return;
+    if (!runCleanup) return reply.code(501).send({ error: 'cleanup not configured' });
+    const body = (request.body ?? {}) as { apply?: unknown };
+    return runCleanup(body.apply === true);
   });
 
   // ---- GET /api/inbox/mailboxes ----

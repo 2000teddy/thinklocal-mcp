@@ -6,9 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/de/1.0.0/).
 
 ---
 
-## [Unreleased] — 2026-12-14 18:17
+## [Unreleased] — 2026-12-14 18:32
 
-### feat(inbox): ADR-005a — Postfächer je Agent mit festen Namen (2026-12-14 18:17)
+### feat(inbox): ADR-005a — Postfächer je Agent, fest und flüchtig, mit Müllsammlung (2026-12-14 18:32)
 Branch `agent/claude-code/adr005-agent-postfaecher`, Basis `main` @ `e8870bd`. Auftrag Christian
 14.12.2026 18:03 MEZ („Ja, bauen"). Behebt die TH01-Befunde B1–B4 vom 18.11.2026:
 Zuordnung über die Knoten-Kennung (Post an `codex`/`hermes` auf `node/<PeerID>`- und Legacy-Knoten),
@@ -16,7 +16,12 @@ Heartbeat in mcp-stdio, Hausbriefkasten mit Gelesen-Status je Postfach (Schema v
 mark-read/archive nur für den Empfänger (403), `to_agent`/`from_mailbox`, `GET /api/inbox/mailboxes`,
 `capabilities.mailboxes` in der Agent-Card. MCP: `read_inbox`, `unread_messages_count`,
 `mark_message_read`, `archive_message` arbeiten auf dem eigenen Postfach; `discover_peers` zeigt
-Postfächer je Rechner. Tests: 2224 grün (21 neu). **Kein** Rollout, **kein** Daemon-Neustart.
+Postfächer je Rechner. Kombiniertes Modell (Christian, 18:15 MEZ): feste Postfächer über
+`TLMCP_AGENT_NAME`, sonst flüchtig `<typ>-<8 Hex>`; Müllsammlung (24 h ohne Heartbeat → auflösen,
+ungelesen in den Hausbriefkasten; gelesen 30 Tage, Haus 90 Tage → Archiv; Archiv > 365 Tage monatsweise
+als `.jsonl.gz` aufs NAS, erst nach Gegenprobe aus der DB), `[inbox]`-Konfiguration, MCP `inbox_cleanup`
+(Vorschau, Ausführen nur mit `apply`), Audit `INBOX_CLEANUP`. Tests: 2237 grün (34 neu).
+**Kein** Rollout, **kein** Daemon-Neustart.
 Details: `docs/architecture/ADR-005a-postfaecher-je-agent-feste-namen.md`, `changes/2026-12-14_adr005a-postfaecher.md`.
 
 ## [Unreleased] — 2026-11-18 14:35

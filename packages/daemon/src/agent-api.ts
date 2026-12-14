@@ -35,6 +35,11 @@ export interface AgentApiDeps {
   /** Current inbox schema version echoed to clients at registration. */
   inboxSchemaVersion: number;
   log?: Logger;
+  /**
+   * ADR-005a: Postfach als gesehen vermerken (Register in der Inbox-DB, Grundlage der
+   * Müllsammlung). Wird bei Registrierung und gedrosselt bei Heartbeats aufgerufen.
+   */
+  onMailboxSeen?: (mailbox: string, kind: 'fixed' | 'ephemeral', agentType: string) => void;
 }
 
 interface RegisterBody {
@@ -42,6 +47,8 @@ interface RegisterBody {
   instance_id?: string;
   pid?: number;
   cli_version?: string;
+  /** ADR-005a: `fixed` (fester Name, bleibt) oder `ephemeral` (Müllsammlung). Default ephemeral. */
+  mailbox_kind?: string;
 }
 
 interface HeartbeatBody {
@@ -117,13 +124,32 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 export function registerAgentApi(server: FastifyInstance, deps: AgentApiDeps): void {
-  const { registry, audit, daemonSpiffeUri, inboxSchemaVersion, log } = deps;
+  const { registry, audit, daemonSpiffeUri, inboxSchemaVersion, log, onMailboxSeen } = deps;
+  // ADR-005a: Heartbeats nur etwa einmal pro Minute in die DB schreiben.
+  const SEEN_THROTTLE_MS = 60_000;
+  const lastSeenWrite = new Map<string, number>();
+  const kinds = new Map<string, 'fixed' | 'ephemeral'>();
+  const markSeen = (instanceId: string, agentType: string, force: boolean): void => {
+    if (!onMailboxSeen) return;
+    const now = Date.now();
+    if (!force && now - (lastSeenWrite.get(instanceId) ?? 0) < SEEN_THROTTLE_MS) return;
+    lastSeenWrite.set(instanceId, now);
+    try {
+      onMailboxSeen(instanceId, kinds.get(instanceId) ?? 'ephemeral', agentType);
+    } catch (err) {
+      log?.warn({ err, instanceId }, '[agent-api] mailbox seen failed (non-fatal)');
+    }
+  };
 
   // Forward stale evictions to the audit log so the operator can see
   // which agent instances disappeared without a clean unregister.
   registry.on((reason, entry) => {
     if (reason === 'stale') {
       audit.append('AGENT_STALE', entry.spiffeUri, entry.instanceId);
+    }
+    if (reason === 'stale' || reason === 'unregister') {
+      lastSeenWrite.delete(entry.instanceId);
+      kinds.delete(entry.instanceId);
     }
   });
 
@@ -178,6 +204,8 @@ export function registerAgentApi(server: FastifyInstance, deps: AgentApiDeps): v
         cliVersion: isNonEmptyString(body.cli_version) ? body.cli_version : undefined,
       });
       audit.append('AGENT_REGISTER', entry.spiffeUri, entry.instanceId);
+      kinds.set(entry.instanceId, body.mailbox_kind === 'fixed' ? 'fixed' : 'ephemeral');
+      markSeen(entry.instanceId, entry.agentType, true);
       log?.debug({ instanceId: entry.instanceId }, '[agent-api] register');
 
       return reply.send({
@@ -211,6 +239,7 @@ export function registerAgentApi(server: FastifyInstance, deps: AgentApiDeps): v
       return reply.code(404).send({ error: 'unknown instance_id — re-register required' });
     }
     audit.append('AGENT_HEARTBEAT', entry.spiffeUri, entry.instanceId);
+    markSeen(entry.instanceId, entry.agentType, false);
     return reply.send({ status: 'ok' });
   });
 

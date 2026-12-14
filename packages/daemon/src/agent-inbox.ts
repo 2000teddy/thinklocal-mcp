@@ -28,6 +28,9 @@ import { getAgentInstance, normalizeAgentId, MAILBOX_NAME_REGEX } from './spiffe
 import { verifyOrderBytes, type VerifyOrderResult } from './signed-order.js';
 
 const MAX_MESSAGE_BYTES = 64 * 1024;
+
+/** ADR-005a: Zustellgrund, wenn das Ziel ein aufgelöstes flüchtiges Postfach war. */
+export const MOVED_TO_HOUSE_REASON = 'Empfänger beendet, in Hausbriefkasten verschoben';
 const MAX_SUBJECT_LENGTH = 200;
 
 /**
@@ -39,9 +42,11 @@ const MAX_SUBJECT_LENGTH = 200;
  *                     per-agent-instance routing
  *   v3 (ADR-038):     adds signed-order columns (signed_bytes, signer_spiffe/keyid/pubkey,
  *                     order_nonce, verified_at, verify_verdict, trust_status, is_order) + order index
- *   v4 (ADR-005a):    adds `from_agent_instance` (Absender-Postfach) and table
- *                     `message_mailbox_state` (Gelesen-/Archiv-Status je Postfach für
- *                     Hausbriefkasten-Zeilen, d. h. `to_agent_instance IS NULL`).
+ *   v4 (ADR-005a):    adds `from_agent_instance` (Absender-Postfach), `moved_from_instance`
+ *                     (Postfach, aus dem die Müllsammlung eine Nachricht in den Hausbriefkasten
+ *                     verschoben hat), table `message_mailbox_state` (Gelesen-/Archiv-Status je
+ *                     Postfach für Hausbriefkasten-Zeilen, d. h. `to_agent_instance IS NULL`) and
+ *                     table `mailboxes` (Postfach-Register: fest/flüchtig, zuletzt gesehen).
  *                     Rein additiv: ältere Daemon-Versionen lesen eine v4-DB unverändert
  *                     (Rückweg ohne Datenverlust).
  */
@@ -64,6 +69,8 @@ export interface InboxMessage {
    * älteren Absendern. Anwendungs-Routing — NICHT zertifikatsbestätigt.
    */
   from_agent_instance: string | null;
+  /** ADR-005a: von der Müllsammlung aus diesem (aufgelösten, flüchtigen) Postfach verschoben. */
+  moved_from_instance: string | null;
   subject: string | null;
   body: string;
   in_reply_to: string | null;
@@ -115,6 +122,45 @@ export type OrderContext =
       orderNonce: string;
     }
   | { verdict: 'INVALID' };
+
+/** ADR-005a: fest (bleibt) oder flüchtig (Müllsammlung nach Schonfrist). */
+export type MailboxKind = 'fixed' | 'ephemeral';
+
+export interface MailboxRow {
+  mailbox: string | null;
+  kind: MailboxKind | null;
+  agent_type: string | null;
+  last_seen_at: string | null;
+  total: number;
+  unread: number;
+}
+
+export type MaintenanceStep = 'dissolve_ephemeral' | 'archive_read' | 'archive_house' | 'export_archive';
+
+export interface MaintenanceOptions {
+  apply: boolean;
+  /** 0 = Schritt aus */
+  ephemeralGraceMs: number;
+  readArchiveMs: number;
+  houseArchiveMs: number;
+  exportAfterMs: number;
+  /** Gerade registrierte Postfächer werden nie aufgelöst. */
+  isOnline?: (mailbox: string) => boolean;
+  /**
+   * Schreibt die Zeilen eines Monats dauerhaft weg und bestätigt das (Rückgabe: Dateipfad).
+   * Wirft bei Fehler → nichts wird entfernt.
+   */
+  exporter?: (month: string, rows: InboxMessage[], states: Array<Record<string, unknown>>) => string;
+  now?: number;
+}
+
+export interface MaintenanceReport {
+  applied: boolean;
+  steps: Array<{ step: MaintenanceStep; mailbox: string; count: number; bytes: number; target?: 'haus' | 'archiv' }>;
+  dissolved_mailboxes: string[];
+  exported_files: Array<{ month: string; file: string; count: number }>;
+  export_skipped: string | null;
+}
 
 export class AgentInbox {
   private db: Database.Database;
@@ -171,6 +217,10 @@ export class AgentInbox {
         this.db.pragma('user_version = 4');
       })();
       this.log?.info({ from: 3, to: 4 }, '[agent-inbox] migrated schema: Postfächer je Agent (ADR-005a)');
+    } else if (version === 4) {
+      // v4 ist additiv gewachsen (Postfach-Register, Umleitungsspalte): eine v4-DB aus einem
+      // früheren Stand bekommt fehlende Teile idempotent nachgezogen.
+      this.db.transaction(() => this.applyV4Ddl())();
     }
   }
 
@@ -187,6 +237,9 @@ export class AgentInbox {
     if (!cols.has('from_agent_instance')) {
       this.db.exec(`ALTER TABLE messages ADD COLUMN from_agent_instance TEXT`);
     }
+    if (!cols.has('moved_from_instance')) {
+      this.db.exec(`ALTER TABLE messages ADD COLUMN moved_from_instance TEXT`);
+    }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS message_mailbox_state (
         message_id TEXT NOT NULL,
@@ -194,6 +247,14 @@ export class AgentInbox {
         read_at TEXT,
         archived INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (message_id, mailbox)
+      );
+      CREATE TABLE IF NOT EXISTS mailboxes (
+        name TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('fixed', 'ephemeral')),
+        agent_type TEXT,
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        dissolved_at TEXT
       );
     `);
   }
@@ -353,6 +414,18 @@ export class AgentInbox {
     }
 
     const receivedAt = new Date().toISOString();
+    // ADR-005a Müllsammlung: Post an ein bereits aufgelöstes flüchtiges Postfach landet im
+    // Hausbriefkasten (nichts geht verloren), der Absender erfährt es über `reason`.
+    let movedFrom: string | null = null;
+    if (toInstance !== null) {
+      const mb = this.db
+        .prepare(`SELECT kind, dissolved_at FROM mailboxes WHERE name = ?`)
+        .get(toInstance) as { kind: string; dissolved_at: string | null } | undefined;
+      if (mb && mb.kind === 'ephemeral' && mb.dissolved_at !== null) {
+        movedFrom = toInstance;
+        toInstance = null;
+      }
+    }
     // ADR-038: is_order wird AUSSCHLIESSLICH aus order.verdict==='VALID' abgeleitet — nie ein freier
     // Parameter, nie aus dem Body. INVALID (Marker vorhanden, Verify fehlgeschlagen) hinterlässt nur
     // ein Audit-Signal auf der Zeile (verify_verdict='INVALID'), ist aber KEIN Auftrag.
@@ -382,9 +455,9 @@ export class AgentInbox {
     const info = this.db
       .prepare(
         `INSERT INTO messages
-         (message_id, from_agent, to_agent, to_agent_instance, from_agent_instance, subject, body, in_reply_to, sent_at, received_at,
+         (message_id, from_agent, to_agent, to_agent_instance, from_agent_instance, moved_from_instance, subject, body, in_reply_to, sent_at, received_at,
           is_order, signed_bytes, signer_spiffe, signer_keyid, signer_pubkey, order_nonce, verified_at, verify_verdict, trust_status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         payload.message_id,
@@ -392,6 +465,7 @@ export class AgentInbox {
         normalizedTo,
         toInstance,
         fromMailbox,
+        movedFrom,
         payload.subject ?? null,
         bodyStr,
         payload.in_reply_to ?? null,
@@ -417,7 +491,11 @@ export class AgentInbox {
       },
       'Nachricht empfangen und gespeichert',
     );
-    return { status: 'delivered', inbox_id: info.lastInsertRowid as number };
+    return {
+      status: 'delivered',
+      inbox_id: info.lastInsertRowid as number,
+      ...(movedFrom !== null ? { reason: MOVED_TO_HOUSE_REASON } : {}),
+    };
   }
 
   /**
@@ -510,7 +588,7 @@ export class AgentInbox {
     const houseCond = includeHouse ? ' OR m.to_agent_instance IS NULL' : '';
     return {
       sql: `SELECT m.id, m.message_id, m.from_agent, m.to_agent, m.to_agent_instance,
-                   m.from_agent_instance, m.subject, m.body, m.in_reply_to, m.sent_at, m.received_at,
+                   m.from_agent_instance, m.moved_from_instance, m.subject, m.body, m.in_reply_to, m.sent_at, m.received_at,
                    CASE WHEN m.to_agent_instance IS NULL THEN COALESCE(s.read_at, m.read_at)
                         ELSE m.read_at END AS read_at,
                    CASE WHEN m.to_agent_instance IS NULL THEN MAX(m.archived, COALESCE(s.archived, 0))
@@ -640,18 +718,174 @@ export class AgentInbox {
   }
 
   /**
-   * ADR-005a: Postfächer mit Post (für Übersicht/`discover_peers`). Der Hausbriefkasten
-   * erscheint als `mailbox: null`. Zählt nur nicht archivierte Zeilen.
+   * ADR-005a: Postfach-Übersicht. Vereinigung aus dem Register (`mailboxes`, ohne aufgelöste)
+   * und Postfächern mit nicht archivierter Post. Der Hausbriefkasten erscheint als
+   * `mailbox: null`.
    */
-  listMailboxes(): Array<{ mailbox: string | null; total: number; unread: number }> {
-    return this.db
+  listMailboxes(): MailboxRow[] {
+    const counts = this.db
       .prepare(
         `SELECT to_agent_instance AS mailbox, COUNT(*) AS total,
                 SUM(CASE WHEN read_at IS NULL THEN 1 ELSE 0 END) AS unread
            FROM messages WHERE archived = 0
-          GROUP BY to_agent_instance ORDER BY to_agent_instance`,
+          GROUP BY to_agent_instance`,
       )
       .all() as Array<{ mailbox: string | null; total: number; unread: number }>;
+    const reg = this.db
+      .prepare(`SELECT name, kind, agent_type, last_seen_at FROM mailboxes WHERE dissolved_at IS NULL`)
+      .all() as Array<{ name: string; kind: MailboxKind; agent_type: string | null; last_seen_at: string }>;
+    const out = new Map<string | null, MailboxRow>();
+    for (const r of reg) {
+      out.set(r.name, { mailbox: r.name, kind: r.kind, agent_type: r.agent_type, last_seen_at: r.last_seen_at, total: 0, unread: 0 });
+    }
+    for (const c of counts) {
+      const e = out.get(c.mailbox) ?? { mailbox: c.mailbox, kind: null, agent_type: null, last_seen_at: null, total: 0, unread: 0 };
+      e.total = c.total;
+      e.unread = c.unread;
+      out.set(c.mailbox, e);
+    }
+    return [...out.values()].sort((x, y) => (x.mailbox ?? '').localeCompare(y.mailbox ?? ''));
+  }
+
+  /**
+   * ADR-005a: Postfach als gesehen vermerken (Registrierung/Heartbeat). Legt es bei Bedarf an
+   * und belebt ein aufgelöstes wieder (z. B. Laptop nach langem Schlaf). Ein festes Postfach
+   * wird nie zu einem flüchtigen herabgestuft.
+   */
+  touchMailbox(name: string, kind: MailboxKind, agentType?: string, nowIso: string = new Date().toISOString()): void {
+    this.db
+      .prepare(
+        `INSERT INTO mailboxes (name, kind, agent_type, created_at, last_seen_at, dissolved_at)
+         VALUES (?, ?, ?, ?, ?, NULL)
+         ON CONFLICT (name) DO UPDATE SET
+           last_seen_at = excluded.last_seen_at,
+           agent_type = COALESCE(excluded.agent_type, mailboxes.agent_type),
+           kind = CASE WHEN mailboxes.kind = 'fixed' THEN 'fixed' ELSE excluded.kind END,
+           dissolved_at = NULL`,
+      )
+      .run(name, kind, agentType ?? null, nowIso, nowIso);
+  }
+
+  /**
+   * ADR-005a Müllsammlung und Archiv-Aufräumen. Ohne `apply` nur Vorschau (nichts ändert sich).
+   * Schritte, jeweils mit 0 abschaltbar:
+   *   1. `dissolve_ephemeral`  flüchtige Postfächer ohne Lebenszeichen seit `ephemeralGraceMs`
+   *      (und nicht online) auflösen: ungelesene Post → Hausbriefkasten (`moved_from_instance`),
+   *      gelesene → Archiv.
+   *   2. `archive_read`        gelesene Post (global gelesen) älter als `readArchiveMs` → Archiv.
+   *   3. `archive_house`       Hausbriefkasten-Post, die nach `houseArchiveMs` noch ungelesen ist → Archiv.
+   *   4. `export_archive`      archivierte Post aus Monaten, die vollständig älter als `exportAfterMs`
+   *      sind, über `exporter` auslagern und erst nach bestätigtem Export aus der DB entfernen.
+   * Liefert je Schritt und Postfach Anzahl und Größe (Bytes von Betreff + Inhalt + Signatur).
+   */
+  maintenance(opts: MaintenanceOptions): MaintenanceReport {
+    const now = opts.now ?? Date.now();
+    const iso = (ms: number): string => new Date(now - ms).toISOString();
+    const report: MaintenanceReport = { applied: opts.apply, steps: [], dissolved_mailboxes: [], exported_files: [], export_skipped: null };
+    const sizeExpr = `SUM(LENGTH(body) + COALESCE(LENGTH(subject), 0) + COALESCE(LENGTH(signed_bytes), 0))`;
+    const group = (step: MaintenanceStep, where: string, params: unknown[]): void => {
+      const rows = this.db
+        .prepare(
+          `SELECT COALESCE(to_agent_instance, '(haus)') AS mailbox, COUNT(*) AS count, ${sizeExpr} AS bytes
+             FROM messages WHERE ${where} GROUP BY to_agent_instance`,
+        )
+        .all(...params) as Array<{ mailbox: string; count: number; bytes: number | null }>;
+      for (const r of rows) report.steps.push({ step, mailbox: r.mailbox, count: r.count, bytes: r.bytes ?? 0 });
+    };
+
+    // 1. flüchtige Postfächer auflösen
+    if (opts.ephemeralGraceMs > 0) {
+      const stale = (
+        this.db
+          .prepare(`SELECT name FROM mailboxes WHERE kind = 'ephemeral' AND dissolved_at IS NULL AND last_seen_at < ?`)
+          .all(iso(opts.ephemeralGraceMs)) as Array<{ name: string }>
+      )
+        .map((r) => r.name)
+        .filter((n) => !(opts.isOnline?.(n) ?? false));
+      for (const name of stale) {
+        const unread = this.db
+          .prepare(`SELECT COUNT(*) AS n, ${sizeExpr} AS b FROM messages WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NULL`)
+          .get(name) as { n: number; b: number | null };
+        const read = this.db
+          .prepare(`SELECT COUNT(*) AS n, ${sizeExpr} AS b FROM messages WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NOT NULL`)
+          .get(name) as { n: number; b: number | null };
+        report.dissolved_mailboxes.push(name);
+        if (unread.n > 0) report.steps.push({ step: 'dissolve_ephemeral', mailbox: name, count: unread.n, bytes: unread.b ?? 0, target: 'haus' });
+        if (read.n > 0) report.steps.push({ step: 'dissolve_ephemeral', mailbox: name, count: read.n, bytes: read.b ?? 0, target: 'archiv' });
+        if (opts.apply) {
+          this.db.transaction(() => {
+            this.db
+              .prepare(`UPDATE messages SET moved_from_instance = to_agent_instance, to_agent_instance = NULL
+                         WHERE to_agent_instance = ? AND archived = 0 AND read_at IS NULL`)
+              .run(name);
+            this.db.prepare(`UPDATE messages SET archived = 1 WHERE to_agent_instance = ? AND archived = 0`).run(name);
+            this.db.prepare(`UPDATE mailboxes SET dissolved_at = ? WHERE name = ?`).run(new Date(now).toISOString(), name);
+          })();
+        }
+      }
+    }
+
+    // 2. gelesene Post → Archiv
+    if (opts.readArchiveMs > 0) {
+      const where = `archived = 0 AND read_at IS NOT NULL AND read_at < ?`;
+      group('archive_read', where, [iso(opts.readArchiveMs)]);
+      if (opts.apply) this.db.prepare(`UPDATE messages SET archived = 1 WHERE ${where}`).run(iso(opts.readArchiveMs));
+    }
+
+    // 3. Hausbriefkasten, lange ungelesen → Archiv
+    if (opts.houseArchiveMs > 0) {
+      const where = `archived = 0 AND to_agent_instance IS NULL AND read_at IS NULL AND received_at < ?`;
+      group('archive_house', where, [iso(opts.houseArchiveMs)]);
+      if (opts.apply) this.db.prepare(`UPDATE messages SET archived = 1 WHERE ${where}`).run(iso(opts.houseArchiveMs));
+    }
+
+    // 4. altes Archiv monatsweise auslagern, erst nach bestätigtem Export entfernen
+    if (opts.exportAfterMs > 0) {
+      // nur ganze Monate, deren Ende vor der Grenze liegt → je Monat genau ein Export
+      const cutoff = new Date(now - opts.exportAfterMs);
+      const firstOfCutoffMonth = new Date(Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth(), 1)).toISOString();
+      const where = `archived = 1 AND received_at < ?`;
+      group('export_archive', where, [firstOfCutoffMonth]);
+      if (opts.apply) {
+        if (!opts.exporter) {
+          report.export_skipped = 'kein Exportziel (NAS nicht erreichbar oder nicht konfiguriert) — nichts entfernt';
+        } else {
+          const months = (
+            this.db
+              .prepare(`SELECT DISTINCT SUBSTR(received_at, 1, 7) AS m FROM messages WHERE ${where} ORDER BY m`)
+              .all(firstOfCutoffMonth) as Array<{ m: string }>
+          ).map((r) => r.m);
+          for (const month of months) {
+            const rows = this.db
+              .prepare(`SELECT * FROM messages WHERE ${where} AND SUBSTR(received_at, 1, 7) = ? ORDER BY received_at`)
+              .all(firstOfCutoffMonth, month) as InboxMessage[];
+            const states = this.db
+              .prepare(
+                `SELECT s.* FROM message_mailbox_state s JOIN messages m ON m.message_id = s.message_id
+                  WHERE m.archived = 1 AND m.received_at < ? AND SUBSTR(m.received_at, 1, 7) = ?`,
+              )
+              .all(firstOfCutoffMonth, month) as Array<Record<string, unknown>>;
+            let file: string;
+            try {
+              file = opts.exporter(month, rows, states);
+            } catch (err) {
+              report.export_skipped = `Export ${month} fehlgeschlagen: ${err instanceof Error ? err.message : String(err)} — nichts entfernt`;
+              break;
+            }
+            report.exported_files.push({ month, file, count: rows.length });
+            this.db.transaction(() => {
+              const delState = this.db.prepare(`DELETE FROM message_mailbox_state WHERE message_id = ?`);
+              const delMsg = this.db.prepare(`DELETE FROM messages WHERE message_id = ? AND archived = 1`);
+              for (const r of rows) {
+                delState.run(r.message_id);
+                delMsg.run(r.message_id);
+              }
+            })();
+          }
+        }
+      }
+    }
+    return report;
   }
 
   /** Findet eine Nachricht anhand ihrer message_id. */

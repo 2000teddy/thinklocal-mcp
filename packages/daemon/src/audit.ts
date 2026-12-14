@@ -23,6 +23,8 @@ export type AuditEventType =
   | 'AGENT_HEARTBEAT'
   | 'AGENT_UNREGISTER'
   | 'AGENT_STALE'
+  // ADR-005a: Müllsammlung/Archiv der Agenten-Postfächer (je Aufräumlauf eine Zeile)
+  | 'INBOX_CLEANUP'
   // ADR-007: extensible event types for governance features
   | 'CONFIG_CHANGE'
   | 'APPROVAL_CREATED'
