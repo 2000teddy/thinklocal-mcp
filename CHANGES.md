@@ -23,6 +23,12 @@ als `.jsonl.gz` aufs NAS, erst nach Gegenprobe aus der DB), `[inbox]`-Konfigurat
 (Vorschau, Ausführen nur mit `apply`), Audit `INBOX_CLEANUP`. Tests: 2237 grün (34 neu).
 **Kein** Rollout, **kein** Daemon-Neustart.
 Details: `docs/architecture/ADR-005a-postfaecher-je-agent-feste-namen.md`, `changes/2026-12-14_adr005a-postfaecher.md`.
+**Compliance** (nachgetragen 2026-12-14 19:06): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️ (`pal:consensus`
+PATH-gesperrt, Ersatz ADR-005a vor dem Code), CG n/a, TS ✅ (CI am Kopf `5b6c44e`: 156 Dateien / 2238 Tests,
+`tsc --noEmit` sauber), **CR ⏳ offen** (noch kein Review, fällig vor dem Merge über einen anderen Anbieter),
+PC ⚠️ (`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen, Secret-Scan ohne Treffer), DO ✅. Die fehlende
+Zeile hatte das Gate „Check COMPLIANCE-TABLE.md updated“ (`ci.yml:105–117`) auf FAILURE und PR #375 auf
+`BLOCKED` gehalten. **Kein** Merge, **kein** Rollout.
 
 ## [Unreleased] — 2026-11-18 14:35
 

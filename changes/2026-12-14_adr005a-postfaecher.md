@@ -26,3 +26,24 @@
 - Ende-zu-Ende auf einem isolierten Testdaemon (127.0.0.1:19440, mDNS und libp2p aus, eigener Datenordner) mit zwei echten mcp-stdio-Prozessen (`claude-code`, `codex`): beide nach 21 s noch registriert; Claude sieht nur „an Claude" + Haus, Codex nur „an Codex" + Haus; Claude kann Codex-Post nicht markieren (403); Hausbrief nach Claude-Lesen bei Codex weiter ungelesen.
 - Nachtrag 18:32: 156 Dateien, 2237 Tests grün; neu `inbox-cleanup.test.ts` (13: Auflösen, Umleitung mit Grund, Wiederbelebung, fest bleibt fest, Archivieren, Export mit Gegenprobe und Entfernen, kein Ziel → nichts entfernt, Exportfehler, Vorschau ändert nichts, Route, Konfiguration, v4-Nachzug). Zweiter Ende-zu-Ende-Lauf: Claude ohne Namen → `claude-code-1fce80b4` (flüchtig), Codex mit `TLMCP_AGENT_NAME=codex` (fest), Zustellung an `codex`, `inbox_cleanup` Vorschau und Ausführung; dabei gefunden und behoben: v4-DB aus dem ersten Stand bekam das Postfach-Register nicht.
 - **Nicht geprüft:** Zustellung M6 → TH01 an ein benanntes Postfach; braucht den Rollout auf TH01.
+
+## Compliance (nachgetragen 2026-12-14 19:06 MEZ)
+
+`COMPLIANCE-TABLE.md` Zeile **#375** — `CO ⚠️ | CG n/a | TS ✅ | CR ⏳ | PC ⚠️ | DO ✅`.
+
+- **Anlass:** Das Gate „Compliance Gate“ → „Check COMPLIANCE-TABLE.md updated“ (`ci.yml:105–117`) war
+  FAILURE mit „Daemon code changed but COMPLIANCE-TABLE.md was not updated.“ und hat PR #375 auf
+  `mergeStateStatus=BLOCKED` gehalten; der aggregierte Job „CI“ fiel nur abgeleitet. Daemon-, Dashboard-
+  und Doku-Compliance-Gate waren grün.
+- **CO ⚠️:** `pal:consensus` PATH-gesperrt (unverändert seit #364); Ersatz ist der Design-Beschluss vor
+  dem Code — `docs/architecture/ADR-005a-postfaecher-je-agent-feste-namen.md`, Status Accepted.
+- **CG n/a:** keine Boilerplate- oder Typ-Ableitung delegiert.
+- **TS ✅:** grüner CI-Lauf am Kopf `5b6c44e` — 156 Dateien / 2238 Tests, `tsc --noEmit` sauber. Die
+  oben notierten **2237** wurden am Stand `6582541` gemessen; der Kopf-Commit fügt einen Test hinzu.
+- **CR ⏳ offen:** noch kein Review gelaufen (`reviewDecision=REVIEW_REQUIRED`, `reviews=[]`). Fällig vor
+  dem Merge, über einen anderen Anbieter als den Implementierer, kein Selbst-Approval.
+- **PC ⚠️:** `pal:precommit` PATH-gesperrt; Ersatz: Diff gelesen, Secret-Scan über den vollen PR-Diff
+  ohne Treffer.
+- **DO ✅:** ADR-005a, `ADR-005`-Kopf, `CHANGES.md`, dieser Eintrag, Tabellenzeile.
+- **Nicht getan:** kein Merge, kein Release, kein Deploy, kein Rollout, kein Daemon-Neustart, kein
+  Eingriff in `~/.thinklocal/`, keine Trust-/Pairing-Änderung, kein Secret, keine Implementierungsänderung.
