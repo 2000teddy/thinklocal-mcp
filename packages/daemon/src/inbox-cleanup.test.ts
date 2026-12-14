@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Fastify from 'fastify';
-import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -241,6 +241,16 @@ describe('Route POST /api/inbox/cleanup und Konfiguration', () => {
     expect(calls).toHaveLength(3);
     await server.close();
     await bare.close();
+  });
+
+  it('[inbox] aus daemon.toml wird übernommen und geprüft', () => {
+    const p = join(dir, 'daemon.toml');
+    writeFileSync(p, '[inbox]\ncleanup_interval_minutes = 0\nhouse_archive_days = 120\n');
+    expect(loadConfig(p).inbox).toMatchObject({ cleanup_interval_minutes: 0, house_archive_days: 120, read_archive_days: 30 });
+    writeFileSync(p, '[inbox]\ncleanup_interval_minutes = -5\n');
+    expect(() => loadConfig(p)).toThrow(/cleanup_interval_minutes/);
+    writeFileSync(p, '[inbox]\nread_archive_days = "30"\n');
+    expect(() => loadConfig(p)).toThrow(/read_archive_days/);
   });
 
   it('Standardwerte und Umgebungsvariablen', () => {

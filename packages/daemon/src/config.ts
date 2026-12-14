@@ -321,6 +321,8 @@ export function loadConfig(configPath?: string): DaemonConfig {
     tomlHasExplicitLibp2pPort = typeof (parsed as { libp2p?: { listen_port?: unknown } }).libp2p?.listen_port === 'number';
     deepMerge(cfg as unknown as JsonObject, parsed as unknown as JsonObject);
   }
+  // ADR-005a: [inbox] aus daemon.toml prüfen (Christian: Einstellungen gehören in die Konfiguration).
+  validateInboxConfig(cfg.inbox, tomlPath);
 
   // 2. Umgebungsvariablen überschreiben (TLMCP_-Präfix)
   const env = process.env;
@@ -629,6 +631,26 @@ function readPositiveInt(envName: string, fallback: number): number {
 /**
  * ADR-030 (T1.3): wie readPositiveInt, erlaubt aber `0` (= Retention deaktiviert).
  */
+/** ADR-005a: `[inbox]`-Werte aus der TOML-Datei müssen Ganzzahlen ≥ 0 sein, `export_dir` ein Text. */
+function validateInboxConfig(inbox: DaemonConfig['inbox'], source: string): void {
+  for (const key of [
+    'ephemeral_grace_hours',
+    'read_archive_days',
+    'house_archive_days',
+    'export_after_days',
+    'cleanup_interval_minutes',
+  ] as const) {
+    const v: unknown = inbox[key];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+      throw new Error(`Ungültige Konfiguration [inbox].${key} in ${source}: ${JSON.stringify(v)} (erwartet: Ganzzahl ≥ 0)`);
+    }
+  }
+  if (typeof inbox.export_dir !== 'string') {
+    throw new Error(`Ungültige Konfiguration [inbox].export_dir in ${source}: erwartet Text`);
+  }
+  inbox.export_dir = expandHome(inbox.export_dir);
+}
+
 function readNonNegativeInt(envName: string, fallback: number): number {
   const raw = process.env[envName];
   if (raw == null) return fallback;

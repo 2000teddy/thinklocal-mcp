@@ -53,7 +53,7 @@ Der TH01-Bericht vom 18.11.2026 hat drei Blocker am Code belegt:
    (Namen + online, ohne Zähler) → `discover_peers` zeigt die Agenten je Rechner.
 9. **Broadcast** `…/agent/<typ>/instance/*` erreicht nur Instanzen dieses Typs (Befund B3 des Berichts).
 
-10. **Müllsammlung** (Daemon, alle Zahlen in `[inbox]` der Konfiguration bzw. `TLMCP_INBOX_*`, 0 = Schritt aus):
+10. **Müllsammlung** (Daemon, alle Zahlen im Abschnitt `[inbox]` von `daemon.toml`, 0 = Schritt aus; Christian: Einstellungen gehören in die Konfiguration. `TLMCP_INBOX_*` überschreibt die Datei und ist nur Notbehelf, nicht in plist/Unit verwenden):
     | Schritt | Standard | Wirkung |
     |---|---|---|
     | flüchtiges Postfach auflösen | 24 h ohne Heartbeat | ungelesene Post → Hausbriefkasten (Herkunft in `moved_from_instance`), gelesene → Archiv |
