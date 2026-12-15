@@ -48,7 +48,7 @@
 - **Nicht getan:** kein Merge, kein Release, kein Deploy, kein Rollout, kein Daemon-Neustart, kein
   Eingriff in `~/.thinklocal/`, keine Trust-/Pairing-Änderung, kein Secret, keine Implementierungsänderung.
 
-## CR-Nacharbeit (Runde 1, 2026-12-14 19:45 MEZ)
+## CR-Nacharbeit (Runde 1, 2026-12-14 19:41 MEZ)
 
 Review-of-Record: `~/.local/bin/agy --sandbox`, selbstgemeldet **Gemini 4 Neon (High)** — anderer Anbieter
 als der Implementierende. Zwei Läufe (Implementierung / Tests+Doku), Diff jeweils inline; ein einziger
@@ -113,7 +113,7 @@ ohne Postfach — seit H3 ist das kein globaler Schreibvorgang mehr, der Zustand
 **Runde 2 steht aus** — läuft über denselben Weg, sobald CI zum neuen Kopf grün ist. Kein Merge: das ist
 Christians Gate (CONTRIBUTING.md Regel 4).
 
-## CR-Nacharbeit (Runde 2, 2026-12-14 19:50 MEZ)
+## CR-Nacharbeit (Runde 2, 2026-12-14 19:49 MEZ)
 
 Zweiter Lauf über den neuen Kopf, gleicher Weg (`agy --sandbox`, Gemini 4 Neon) — **nur über den Implementierungsteil**; Tests und Doku kamen erst in Runde 5 wieder dran.
 **Runde 2: CHANGES REQUESTED — HIGH 1 / MEDIUM 3 / LOW 2 / NIT 0.** Die Nachprüfung bestätigte H1, H3 und
@@ -136,7 +136,7 @@ archiviert gerettete Post nicht mehr (erst 91 Tage nach der Rettung).
 
 **Runde 3 steht aus.** Kein Merge — Christians Gate.
 
-## CR-Nacharbeit (Runde 3, 2026-12-14 20:05 MEZ)
+## CR-Nacharbeit (Runde 3, 2026-12-14 20:01 MEZ)
 
 **Runde 3: CHANGES REQUESTED — HIGH 0 / MEDIUM 3 / LOW 3 / NIT 2.** Kein HIGH mehr; die drei MEDIUM
 trafen wieder Teile meiner eigenen Nacharbeit.
@@ -163,7 +163,7 @@ Marker statt bloßer Ordnerexistenz (zwei Stellen) und `rejected` statt Umleitun
 
 **Runde 4 steht aus.** Kein Merge — Christians Gate.
 
-## CR-Nacharbeit (Runde 4, 2026-12-14 20:25 MEZ)
+## CR-Nacharbeit (Runde 4, 2026-12-14 20:11 MEZ)
 
 **Runde 4: CHANGES REQUESTED — HIGH 0 / MEDIUM 1 / LOW 3 / NIT 1.** Der MEDIUM ist eine direkte Folge der
 Runde-3-Behebung und damit selbst verschuldet.
@@ -184,7 +184,7 @@ sauber, eslint auf den geänderten Dateien ohne neuen Fehler — der eine verble
 Runden 2 bis 4 liefen aus Platzgründen nur über den Implementierungsteil). Dieser Teil läuft als
 Nächstes, bevor etwas als abgenommen gelten kann.
 
-## CR-Nacharbeit (Runde 5, 2026-12-14 20:50 MEZ)
+## CR-Nacharbeit (Runde 5, 2026-12-14 20:24 MEZ)
 
 **Runde 5 ging erstmals seit Runde 1 wieder über Tests und Doku** (die Runden 2 bis 4 liefen aus
 Platzgründen nur über den Implementierungsteil): **CHANGES REQUESTED — HIGH 0 / MEDIUM 6 / LOW 4 / NIT 2.**
@@ -218,7 +218,7 @@ Trust-Domain und Präfix-Verwechslung, der Remote-Empfangspfad in `index.ts`, ei
 vier Standardfristen gleichzeitig, ein Export gegen ein schreibgeschütztes Verzeichnis, und die
 Heartbeat-Randfälle (`stop()`, Nebenläufigkeit, 404). **Runde 6 steht aus.** Kein Merge — Christians Gate.
 
-## CR-Nacharbeit (Runde 6, 2026-12-14 21:30 MEZ)
+## CR-Nacharbeit (Runde 6, 2026-12-14 20:40 MEZ)
 
 **Runde 6 lief in drei Teilen** (Implementierung gesplittet, Tests), weil der Diff inzwischen 234 KB
 misst und ein einzelnes Argument unter Linux auf 128 KB begrenzt ist. Der Doku-Teil wurde **nicht** in
@@ -262,7 +262,7 @@ Stand, keine Abnahme.
 
 **Suite:** 157 Dateien / 2278 Tests grün; Regressionsdatei 38 Fälle. `tsc` sauber.
 
-## CR-Nacharbeit (Runde 7 — Bestätigungslauf, 2026-12-14 22:05 MEZ)
+## CR-Nacharbeit (Runde 7 — Bestätigungslauf, 2026-12-14 20:50 MEZ)
 
 Lauf über den eingefrorenen Kopf `396d127`, drei Teile:
 
@@ -298,7 +298,7 @@ eslint-Fehler.
 **Damit steht: der Code hat APPROVE.** Offen ist nur noch ein Lauf über die Nacharbeit der Runde 7 selbst
 (zwei Testfälle und Doku). Kein Merge — Christians Entscheidung.
 
-## CR-Nacharbeit (Runde 8 — Lauf über die Runde-7-Nacharbeit, 2026-12-14 22:20 MEZ)
+## CR-Nacharbeit (Runde 8 — Lauf über die Runde-7-Nacharbeit, 2026-12-14 20:56 MEZ)
 
 **APPROVE — HIGH 0 / MEDIUM 0 / LOW 3 / NIT 1.** Der Reviewer hat beide neuen Testfälle einzeln geprüft und
 als tautologiefrei bestätigt („Test 1 schlägt fehl, wenn `runInboxCleanup` die initiale Markerprüfung
@@ -320,5 +320,58 @@ eslint-Lauf über die berührten Dateien meldet keinen neuen Fehler.
 
 **Suite:** 157 Dateien / 2280 Tests grün; Regressionsdatei 40 Fälle. `tsc` sauber.
 
-**Stand:** Code APPROVE (Runde 7), Nacharbeit APPROVE (Runde 8). Ungeprüft ist nur noch diese letzte
-Kosmetik-Nacharbeit. Kein Merge — Christians Entscheidung.
+**Stand nach Runde 8:** Code APPROVE (Runde 7), Nacharbeit APPROVE (Runde 8). Ungeprüft blieb der
+Zuwachs der Runde 8 selbst — **nicht** nur Textkosmetik, sondern auch der neue `exists`-Haken in
+`CleanupDeps` (Produktivcode) und ein neuer Testfall. Dafür gibt es jetzt Runde 9. Kein Merge —
+Christians Entscheidung.
+
+## CR-Nacharbeit (Runde 9 — Lauf über den Zuwachs bis Kopf `0f67830`, 2026-12-15 06:09 MEZ)
+
+**Auftrag:** Hermes KW51-Wächter, 15.12.2026 06:02 MEZ — keine Vollprüfung von vorn, sondern Abgleich der
+vorhandenen Belege gegen den tatsächlichen PR-Kopf und unabhängige Prüfung **nur** des seit dem letzten
+echten Review hinzugekommenen Diffs.
+
+**Abgleich der Belege:** Der letzte echte Review (Runde 8) lief über den Stand `153fd84`. Seitdem sind drei
+Commits dazugekommen: `5a3d148` (Runde-8-Nacharbeit), `aba8dd9` (Merge von `main`, bringt PR #376 mit) und
+`0f67830` (Compliance-Zeile #375 nach dem Merge wiederhergestellt). Für diesen Kopf existierte **kein**
+Reviewnachweis — deshalb ein Lauf über `git diff 153fd84 0f67830` (8 Dateien, +616/−33), in zwei Teilen
+inline, derselbe Reviewer wie in allen Runden zuvor.
+
+**Teil 1 (Code und Tests): APPROVE — HIGH 0 / MEDIUM 0 / LOW 0 / NIT 0.** Der `exists`-Haken ist rein
+optional, ohne Angabe greift `existsSync`; der neue Testfall ist tautologiefrei (zwei sicher verschiedene
+Monate, Ausfall ab dem dritten `exists`-Aufruf); die #376-Integration ist orthogonal zum ADR-005a-Teil
+(keine doppelten Symbole, keine Konfliktreste, Default-Parameter halten `createKeychainStore` kompatibel,
+`keychain.test.ts` arbeitet nur mit Dependency Injection, keine Testkollision).
+
+**Teil 2 (Doku und Compliance): CHANGES REQUESTED — HIGH 1 / MEDIUM 4 / LOW 4 / NIT 1.** **Alle neun
+Befunde trafen meine eigene Doku-Arbeit, keiner den Code.**
+
+| Befund | Behebung |
+|---|---|
+| **HIGH** Der Merge von `main` hat die Statuszelle **#374** von `(base=main, gemergt)` auf `(offen, base=main)` zurückgesetzt, während Zeile #375 unverändert behauptet, sie habe die Zelle gezogen — Selbstwiderspruch im Compliance-Nachweis | Zelle wiederhergestellt (live belegt: `MERGED` 2026-11-18T14:03:05Z, Squash `e8870bda`) |
+| **MEDIUM** `CHANGES.md` meldete im selben Absatz Runde-8-Zahlen und zugleich „sieben Runden gelaufen, ein Lauf über die Nacharbeit der Runde 7 steht aus“; ein Runde-8-Absatz fehlte ganz | Absatz auf den Stand `0f67830` gezogen, Runde 8 und Runde 9 ergänzt |
+| **MEDIUM** Der Tabellen-Footer wurde beim Merge auf #376 überschrieben und beim Wiedereinfügen der Zeile #375 nicht nachgezogen | Footer nennt wieder den letzten Tabellenstand dieses PRs |
+| **MEDIUM** „Ungeprüft ist nur noch diese letzte Kosmetik-Nacharbeit“ untertrieb den Umfang: darin steckten Produktivcode (`exists`-Haken), ein Testfall und die Merge-Auflösung | präzisiert, siehe oben |
+| **MEDIUM** Messwerte veraltet für den Kopf `0f67830`: `PC` nannte 28 Dateien / +3697 / −132, `TS` 157 Dateien / 2280 Tests — beides vor dem Merge von #376 | neu erhoben: 28 Dateien, +3804 / −130 gegen `60ca533`; 158 Dateien / 2303 Tests |
+| **LOW** #376 ist gemergt, stand aber weiter auf `(offen, base=main)` — während #375 selbst die Weisung zitiert, solche Zellen mit der nächsten substanziellen Tabellenarbeit zu ziehen | Zelle gezogen (live belegt: `MERGED` 2026-12-14T23:07:17Z, Squash `60ca533`) |
+| **LOW** Reihenfolge nach dem Merge invertiert: #376 stand vor #375 in der Tabelle, in `CHANGES.md` stand der 23:52-Block unter dem 18:32-Block | Tabelle wieder aufsteigend nach PR-Nummer, `CHANGES.md` wieder neueste zuerst |
+| **LOW** „Stand dieser Zeile“ endete bei Runde 7 | auf Runde 9 samt Merge-Integration erweitert |
+| **LOW** `CHANGES.md` sagte weiter „Runde 6 (vier Teile)“ und nannte nur drei — dieselbe Abweichung, die Runde 7 schon in der Tabelle gerügt hatte | auf „drei Teile“ angeglichen |
+| **NIT** Vor der Überschrift `## [Unreleased] — 2026-12-14 23:52` fehlte die Leerzeile (MD022) | ergänzt |
+
+**Zwei Befunde habe ich beim Belegabgleich selbst gefunden, bevor der Review lief** (der Reviewer hat sie
+unabhängig bestätigt): die zurückgesetzte Zelle #374 und die invertierte Reihenfolge. Sie stehen hier
+nicht als eigene Leistung, sondern weil beide durch meine eigene Merge-Auflösung entstanden sind.
+
+**Eine Korrektur ohne Review-Befund, von mir offengelegt:** die Rundenzeitstempel in diesem Dokument und in
+`CHANGES.md` waren der Uhr vorausgeschrieben statt gemessen — Runde 4 bis 8 lagen 14 bis 85 Minuten zu spät
+(Dokument 22:20 gegen Commit 20:56). Alle acht Kopfzeilen tragen jetzt die Commit-Zeit aus
+`git log --date=format:%H:%M`. Das verstößt gegen die Hausregel „Zeit per `date`, nicht geschätzt“ und ist
+deshalb hier benannt statt still korrigiert.
+
+**Belege für genau diesen Kopf:** `gh pr checks 375` alle fünf grün (Runs `49418302371` / `49418302479`),
+CI-Daemon-Job **158 Dateien / 2303 Tests**, lokal identisch, `tsc --noEmit` Exit 0.
+
+**Stand:** Code APPROVE (Runde 7), Nacharbeit APPROVE (Runde 8), Zuwachs und Integration APPROVE (Runde 9,
+Teil 1). Die Doku-Befunde der Runde 9 sind eingearbeitet; dieser Nachtrag selbst ist ungeprüft und wird
+nicht als geprüft ausgegeben. Kein Merge — Christians Entscheidung.

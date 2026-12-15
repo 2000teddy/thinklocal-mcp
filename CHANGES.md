@@ -6,6 +6,29 @@ Format: [Keep a Changelog](https://keepachangelog.com/de/1.0.0/).
 
 ---
 
+## [Unreleased] — 2026-12-14 23:52
+
+### fix(security): Keychain-Fehler loggen die Vault-Passphrase nicht mehr (2026-12-14 23:52)
+PR #376, Branch `agent/claude-code/keychain-passphrase-nicht-loggen`, Basis `main` @ `e8870bd`.
+**Befund:** `MacOSKeychain.set()` loggte bei einem Fehlschlag das execFileSync-Fehlerobjekt. Darin
+standen `message`, `stack`, `cmd` und `spawnargs` mit `-w <passphrase>`. Auf dem MacBook landete die
+Passphrase so seit 17.05.2026 in 187 266 Logzeilen, auf dem M6 seit 18.11.2026 in 10 (Exit-Code 195 =
+OSStatus −61). TH01 hat 0 Treffer, weil Linux den Wert schon per stdin übergab.
+**Fix:**
+- Geloggt wird nur noch `{ account, code }` mit „Keychain: Schlüsselbund-Speicherung fehlgeschlagen“.
+- macOS übergibt den Wert hex-kodiert per stdin an `security -i` statt in argv. Gemessen: `-w` ohne
+  Wert liest bei vorhandenem Terminal von `/dev/tty` und kürzt auf 128 Zeichen.
+- Nicht-leeres stderr gilt als Fehler, weil `security -i` ohne Terminal auch bei Fehlern Exit 0 liefert.
+- Gegenprobe nach dem Schreiben; kein `delete` mehr vor `add`; Konto-Name und Wert werden geprüft.
+- `vault-passphrase.ts` ist unverändert.
+**Tests:** neue `keychain.test.ts` (26 Fälle, echter pino-Logger, Prüfstand belegt das alte Leck).
+Daemon-Suite 154 Dateien / 2225 Tests grün, `tsc` 0, `eslint` 0. Live-Probe mit dem echten Schlüsselbund
+mit und ohne Terminal bestanden.
+**CR:** `agy --sandbox` (Gemini) in drei Runden: 0/1/4/4/1 → 0/0/1/3/2 → APPROVE 0/0/0/0/1.
+**Nicht enthalten:** Passphrasenwechsel, Log-Bereinigung und Ursachenklärung −61; dafür gibt es einen
+eigenen Plan mit Christians OK. Kein Deploy, kein Neustart.
+Details: `changes/2026-12-14_keychain-passphrase-nicht-loggen.md`.
+
 ## [Unreleased] — 2026-12-14 18:32
 
 ### feat(inbox): ADR-005a — Postfächer je Agent, fest und flüchtig, mit Müllsammlung (2026-12-14 18:32)
@@ -52,7 +75,7 @@ ebenfalls. Beim Nachrüsten des Rundruf-Tests kam heraus, dass der typgefilterte
 bevor der Rundruf-Zweig lief. Behoben, dazu die Doku-Befunde (Altclient-Verhalten in der ADR, Spaltenzahl
 v4, Befundnummern, `[inbox]`-Platzierung) und eine vollständige Offenlegung der Runde-1-Befunde in
 `changes/`.
-**Runde 6** (vier Teile; Teil 2 — der Inbox-Kern — **APPROVE**, Teil 1 und 3 CHANGES REQUESTED, zusammen
+**Runde 6** (drei Teile; Teil 2 — der Inbox-Kern — **APPROVE**, Teil 1 und 3 CHANGES REQUESTED, zusammen
 HIGH 0 / MEDIUM 5 / LOW 5 / NIT 3) traf erneut die Nacharbeit: der Rundruf-Fix aus Runde 5 war
 unvollständig (`…/agent/*/instance/*` blieb unerreichbar) und hatte drei neue Löcher geöffnet — ein
 Rundruf an einen fremden Rechner wurde still lokal zugestellt, eine kanonische Knoten-URI baute
@@ -64,35 +87,26 @@ auch ohne jede TOCTOU-Prüfung grün, ersetzt durch zwei tragfähige Fälle; Dok
 Befunde trafen die COMPLIANCE-Zeile #375 (PC-Nachweis noch vom Doku-Commit, „eslint ohne Fehler“,
 „vier Teile“ ohne Teil 4, eine behauptete Korrektur, die im CO-Block nicht vollzogen war) und sind
 eingearbeitet. Tests: 2279 grün (39 Regressionstests).
-**Compliance** (Stand 2026-12-14 22:20, nachgeführt): `COMPLIANCE-TABLE.md` Zeile #375 — CO ⚠️
-(`pal:consensus` PATH-gesperrt, Ersatz: ADR-005a, begleitend zum Code entstanden), CG n/a, TS ✅
-(157 Dateien / 2280 Tests lokal grün, `tsc --noEmit` sauber), **CR ⏳** (sieben Runden gelaufen; der Code
-hat im Bestätigungslauf APPROVE, ein Lauf über die Nacharbeit der Runde 7 steht aus — jede Runde fand noch etwas), PC ⚠️ (`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen,
-Secret-Scan ohne Treffer), DO ✅. Die anfangs fehlende Zeile hatte das Gate „Check COMPLIANCE-TABLE.md
-updated“ (`ci.yml:105–117`) auf FAILURE und PR #375 auf `BLOCKED` gehalten; das Gate ist seit `494b3e3`
-grün, der PR bleibt mangels Review blockiert. **Kein** Merge, **kein** Rollout.
-## [Unreleased] — 2026-12-14 23:52
-
-### fix(security): Keychain-Fehler loggen die Vault-Passphrase nicht mehr (2026-12-14 23:52)
-PR #376, Branch `agent/claude-code/keychain-passphrase-nicht-loggen`, Basis `main` @ `e8870bd`.
-**Befund:** `MacOSKeychain.set()` loggte bei einem Fehlschlag das execFileSync-Fehlerobjekt. Darin
-standen `message`, `stack`, `cmd` und `spawnargs` mit `-w <passphrase>`. Auf dem MacBook landete die
-Passphrase so seit 17.05.2026 in 187 266 Logzeilen, auf dem M6 seit 18.11.2026 in 10 (Exit-Code 195 =
-OSStatus −61). TH01 hat 0 Treffer, weil Linux den Wert schon per stdin übergab.
-**Fix:**
-- Geloggt wird nur noch `{ account, code }` mit „Keychain: Schlüsselbund-Speicherung fehlgeschlagen“.
-- macOS übergibt den Wert hex-kodiert per stdin an `security -i` statt in argv. Gemessen: `-w` ohne
-  Wert liest bei vorhandenem Terminal von `/dev/tty` und kürzt auf 128 Zeichen.
-- Nicht-leeres stderr gilt als Fehler, weil `security -i` ohne Terminal auch bei Fehlern Exit 0 liefert.
-- Gegenprobe nach dem Schreiben; kein `delete` mehr vor `add`; Konto-Name und Wert werden geprüft.
-- `vault-passphrase.ts` ist unverändert.
-**Tests:** neue `keychain.test.ts` (26 Fälle, echter pino-Logger, Prüfstand belegt das alte Leck).
-Daemon-Suite 154 Dateien / 2225 Tests grün, `tsc` 0, `eslint` 0. Live-Probe mit dem echten Schlüsselbund
-mit und ohne Terminal bestanden.
-**CR:** `agy --sandbox` (Gemini) in drei Runden: 0/1/4/4/1 → 0/0/1/3/2 → APPROVE 0/0/0/0/1.
-**Nicht enthalten:** Passphrasenwechsel, Log-Bereinigung und Ursachenklärung −61; dafür gibt es einen
-eigenen Plan mit Christians OK. Kein Deploy, kein Neustart.
-Details: `changes/2026-12-14_keychain-passphrase-nicht-loggen.md`.
+**Runde 8** (Lauf nur über die Nacharbeit der Runde 7): **APPROVE**, HIGH 0 / MEDIUM 0 / LOW 3 / NIT 1.
+Beide neuen Testfälle als tautologiefrei bestätigt; zu Recht gerügt blieb, dass die **Übergabe** des
+`stillReachable`-Hakens von `runInboxCleanup` an `makeFileExporter` ungetestet war — dafür gibt es jetzt
+einen dritten Fall über einen `exists`-Haken in `CleanupDeps` (per Mutation geprüft: Argument entfernt →
+genau dieser Test wird rot). Dazu drei Doku-Angleichungen. Tests: 2280 grün (40 Regressionstests).
+**Runde 9** (Lauf über den Zuwachs seit dem letzten echten Review, `153fd84..0f67830` — Runde-8-Nacharbeit,
+Merge von `main` mit PR #376 und die wiederhergestellte Compliance-Zeile): **Code und Integration APPROVE
+0/0/0/0**; Doku CHANGES REQUESTED 1/4/4/1 — **alle neun Doku-Befunde trafen meine eigene Arbeit**, darunter
+als HIGH, dass der Merge die Statuszelle #374 auf `(offen, base=main)` zurückgesetzt hatte, während Zeile
+#375 unverändert behauptete, sie gezogen zu haben. Alle eingearbeitet; Einzelheiten in `changes/`.
+**Compliance** (Stand 2026-12-15 06:09, auf den Kopf `0f67830` gezogen): `COMPLIANCE-TABLE.md` Zeile #375 —
+CO ⚠️ (`pal:consensus` PATH-gesperrt, Ersatz: ADR-005a, begleitend zum Code entstanden), CG n/a, TS ✅
+(158 Dateien / 2303 Tests lokal und in CI grün, `tsc --noEmit` sauber), **CR ⏳** (neun Runden gelaufen;
+Code APPROVE in Runde 7, Nacharbeit APPROVE in Runde 8, Zuwachs und Merge-Integration APPROVE in Runde 9 —
+jede Runde fand noch etwas, der Doku-Teil der Runde 9 ist noch nicht gegengelesen), PC ⚠️
+(`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen, Secret-Scan ohne Treffer), DO ✅. Die anfangs
+fehlende Zeile hatte das Gate „Check COMPLIANCE-TABLE.md updated“ (`ci.yml:105–117`) auf FAILURE und
+PR #375 auf `BLOCKED` gehalten; das Gate ist seit `494b3e3` grün, der PR bleibt mangels Review blockiert.
+**Korrektur der Zeitstempel:** die Rundenangaben 4 bis 8 waren der Uhr vorausgeschrieben (Dokument 22:20
+gegen Commit 20:56) und tragen jetzt die Commit-Zeit. **Kein** Merge, **kein** Rollout.
 
 ## [Unreleased] — 2026-11-18 14:35
 
