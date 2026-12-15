@@ -40,6 +40,8 @@ import {
 } from './mcp-proxy-client.js';
 import { parseRuntimeMode } from './runtime-mode.js';
 import { chooseTargetAgent, type PeerLoad, type PeerEntry } from './peer-selection.js';
+import { startHeartbeat, resolveMailbox, type HeartbeatHandle } from './agent-heartbeat.js';
+import { isValidMailboxName } from './spiffe-uri.js';
 
 const DATA_DIR = process.env['TLMCP_DATA_DIR'] ?? getDefaultDataDir();
 const DAEMON_PORT = Number(process.env['TLMCP_PORT'] ?? '9440');
@@ -47,9 +49,17 @@ const RUNTIME_MODE = parseRuntimeMode(process.env['TLMCP_RUNTIME_MODE'] ?? 'loca
 const DAEMON_URL = process.env['TLMCP_DAEMON_URL']
   ?? (RUNTIME_MODE === 'lan' ? `https://localhost:${DAEMON_PORT}` : `http://localhost:${DAEMON_PORT}`);
 
-// Agent instance ID for register/unregister lifecycle
-const AGENT_TYPE = process.env['TLMCP_AGENT_TYPE'] ?? 'claude-code';
-const INSTANCE_ID = `mcp-stdio-${process.pid}`;
+// ADR-005a: Agententyp und fester, lesbarer Postfachname dieser Instanz.
+// Der Postfachname ist zugleich die instance_id in der Agent-Registry. Er bleibt über
+// Neustarts gleich (`codex`, `claude-code`, `hermes`, `administrator`, `claude-hausmusik`),
+// damit Post an einen gerade nicht laufenden Agenten liegen bleibt und adressierbar ist.
+// Fest mit TLMCP_AGENT_NAME, sonst flüchtig (<typ>-<8 Hex>, Müllsammlung nach Schonfrist).
+const MAILBOX_INFO = resolveMailbox(process.env);
+const AGENT_TYPE = MAILBOX_INFO.agentType;
+const MAILBOX = MAILBOX_INFO.name;
+const MAILBOX_KIND = MAILBOX_INFO.kind;
+const INSTANCE_ID = MAILBOX;
+let heartbeatHandle: HeartbeatHandle | null = null;
 
 async function fetchDaemon(path: string): Promise<unknown> {
   return requestDaemonJson(path, { baseUrl: DAEMON_URL, dataDir: DATA_DIR });
@@ -86,10 +96,22 @@ const server = new McpServer({
 
 // --- Tools ---
 
-server.tool('discover_peers', 'Listet alle verbundenen Peers im lokalen Mesh auf', {}, async () => {
-  const data = await fetchDaemon('/api/peers');
-  return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
-});
+server.tool(
+  'discover_peers',
+  'Listet alle verbundenen Peers (Rechner) im lokalen Mesh auf, je Rechner mit den Agenten-Postfaechern (agent_card.capabilities.mailboxes: codex, claude-code, hermes, …). Zusaetzlich: eigenes Postfach (self) und die Postfaecher dieses Rechners (local_mailboxes). Adressieren: send_message_to_peer mit to=<agent_id des Rechners> und to_agent=<Postfachname>.',
+  {},
+  async () => {
+    const data = (await fetchDaemon('/api/peers')) as Record<string, unknown>;
+    let local: unknown;
+    try {
+      local = await fetchDaemon('/api/inbox/mailboxes');
+    } catch {
+      local = null; // aelterer Daemon ohne ADR-005a
+    }
+    const out = { self: { mailbox: MAILBOX, kind: MAILBOX_KIND, agent_type: AGENT_TYPE }, local_mailboxes: local, ...data };
+    return { content: [{ type: 'text' as const, text: JSON.stringify(out, null, 2) }] };
+  },
+);
 
 server.tool(
   'query_capabilities',
@@ -158,67 +180,104 @@ server.tool(
 
 server.tool(
   'send_message_to_peer',
-  'Sendet eine direkte Nachricht an einen anderen Agent im Mesh. Der Empfaenger ist eine SPIFFE-URI (z.B. spiffe://thinklocal/host/<nodeId>/agent/<type>). Body als String — fuer JSON-Inhalt einfach JSON.stringify() vorher anwenden.',
+  'Sendet eine direkte Nachricht an einen Agenten im Mesh. `to` ist die SPIFFE-URI des Ziel-Rechners (agent_id aus discover_peers), `to_agent` das Postfach des Agenten dort (z.B. codex, claude-code, hermes, administrator). Ohne to_agent landet die Nachricht im Hausbriefkasten des Rechners (sehen alle Agenten dort). Fuer den eigenen Rechner die eigene agent_id verwenden. Antworten gehen an from_instance der empfangenen Nachricht. Body als String — fuer JSON-Inhalt JSON.stringify() vorher anwenden.',
   {
-    to: z.string().describe('SPIFFE-URI des Ziel-Agents (aus discover_peers)'),
+    to: z.string().describe('SPIFFE-URI des Ziel-Rechners (agent_id aus discover_peers) oder vollstaendige Postfach-Adresse .../instance/<name>'),
+    to_agent: z
+      .string()
+      // CR #375 Runde 2: deckungsgleich mit der REST-Pruefung (reservierte und Punktnamen).
+      .refine(isValidMailboxName, 'ungueltiger Postfachname')
+      .optional()
+      .describe('Postfach des Ziel-Agenten auf diesem Rechner, z.B. "codex", "hermes", "administrator"'),
     body: z.string().describe('Nachrichteninhalt als String (JSON.stringify wenn strukturiert)'),
     subject: z.string().max(200).optional().describe('Optionaler Betreff (max 200 Zeichen)'),
     in_reply_to: z.string().optional().describe('message_id einer vorherigen Nachricht (fuer Reply)'),
   },
-  async ({ to, body, subject, in_reply_to }) => {
-    const data = await postDaemon('/api/inbox/send', { to, body, subject, in_reply_to });
+  async ({ to, to_agent, body, subject, in_reply_to }) => {
+    const data = await postDaemon('/api/inbox/send', {
+      to,
+      ...(to_agent ? { to_agent } : {}),
+      from_agent: MAILBOX,
+      body,
+      subject,
+      in_reply_to,
+    });
     return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
   },
 );
 
 server.tool(
   'read_inbox',
-  'Liest eingehende Nachrichten aus der Inbox. Optionale Filter: nur ungelesene, von einem bestimmten Absender, Limit, inkl. archivierter.',
+  'Liest das EIGENE Postfach (Postfachname siehe my_mailbox) plus den Hausbriefkasten des Rechners (mailbox="haus": Post an den Rechner allgemein und Altbestand). Post an andere Agenten (z.B. codex) erscheint nicht. Gelesen-Status gilt je Postfach. Optionale Filter: nur ungelesene, Absender, Limit, archivierte.',
   {
     unread_only: z.boolean().optional().describe('Nur ungelesene Nachrichten'),
     from: z.string().optional().describe('Filter: nur von dieser SPIFFE-URI'),
     limit: z.number().int().min(1).max(500).optional().describe('Max Anzahl (default 50)'),
     include_archived: z.boolean().optional().describe('Auch archivierte einbeziehen'),
+    include_house: z
+      .boolean()
+      .optional()
+      .describe('Hausbriefkasten mitlesen (default true); false = nur direkt an mich adressierte Post'),
+    all_mailboxes: z
+      .boolean()
+      .optional()
+      .describe('Diagnose: Gesamtsicht aller Postfaecher dieses Rechners. Gelesen/archiviert zeigt fuer Hauspost den Stand des Altclient-Postfachs, nicht den eines echten Agenten (nur lesen, nicht fremde Post als gelesen markieren)'),
   },
-  async ({ unread_only, from, limit, include_archived }) => {
+  async ({ unread_only, from, limit, include_archived, include_house, all_mailboxes }) => {
     const params: string[] = [];
+    if (!all_mailboxes) {
+      params.push(`for_instance=${encodeURIComponent(MAILBOX)}`);
+      if (include_house === false) params.push('include_legacy=false');
+    }
     if (unread_only) params.push('unread=true');
     if (from) params.push(`from=${encodeURIComponent(from)}`);
     if (limit !== undefined) params.push(`limit=${limit}`);
     if (include_archived) params.push('include_archived=true');
     const path = '/api/inbox' + (params.length ? `?${params.join('&')}` : '');
-    const data = await fetchDaemon(path);
-    return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
+    const data = (await fetchDaemon(path)) as Record<string, unknown>;
+    const out = { my_mailbox: MAILBOX, view: all_mailboxes ? 'all_mailboxes' : include_house === false ? 'own' : 'own+house', ...data };
+    return { content: [{ type: 'text' as const, text: JSON.stringify(out, null, 2) }] };
   },
 );
 
 server.tool(
   'mark_message_read',
-  'Markiert eine Nachricht in der Inbox als gelesen.',
+  'Markiert eine Nachricht als gelesen — nur eigene Post; Hausbriefkasten-Post nur fuer das eigene Postfach (andere Agenten sehen sie weiter ungelesen). Fremd adressierte Post wird mit 403 abgelehnt.',
   { message_id: z.string().describe('UUID der Nachricht aus read_inbox') },
   async ({ message_id }) => {
-    const data = await postDaemon('/api/inbox/mark-read', { message_id });
+    const data = await postDaemon('/api/inbox/mark-read', { message_id, for_instance: MAILBOX });
     return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
   },
 );
 
 server.tool(
   'archive_message',
-  'Archiviert eine Nachricht (soft delete — bleibt im Audit-Log).',
+  'Archiviert eine Nachricht (soft delete — bleibt im Audit-Log). Nur eigene Post; Hausbriefkasten-Post nur fuer das eigene Postfach.',
   { message_id: z.string() },
   async ({ message_id }) => {
-    const data = await postDaemon('/api/inbox/archive', { message_id });
+    const data = await postDaemon('/api/inbox/archive', { message_id, for_instance: MAILBOX });
     return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
   },
 );
 
 server.tool(
   'unread_messages_count',
-  'Zaehlt ungelesene Nachrichten in der Inbox. Optional gefiltert nach Absender.',
+  'Zaehlt ungelesene Nachrichten im eigenen Postfach inkl. Hausbriefkasten. Optional gefiltert nach Absender.',
   { from: z.string().optional() },
   async ({ from }) => {
-    const path = from ? `/api/inbox/unread?from=${encodeURIComponent(from)}` : '/api/inbox/unread';
-    const data = await fetchDaemon(path);
+    const params = [`for_instance=${encodeURIComponent(MAILBOX)}`];
+    if (from) params.push(`from=${encodeURIComponent(from)}`);
+    const data = (await fetchDaemon(`/api/inbox/unread?${params.join('&')}`)) as Record<string, unknown>;
+    return { content: [{ type: 'text' as const, text: JSON.stringify({ my_mailbox: MAILBOX, ...data }, null, 2) }] };
+  },
+);
+
+server.tool(
+  'inbox_cleanup',
+  'Muell leeren in den Postfaechern dieses Rechners: verwaiste fluechtige Postfaecher aufloesen (ungelesene Post -> Hausbriefkasten), gelesene Post nach Frist archivieren, lange ungelesene Hausbriefkasten-Post archivieren, altes Archiv monatsweise aufs NAS auslagern. OHNE apply=true nur Vorschau mit Anzahl und Groesse je Postfach. Jede Ausfuehrung steht im Audit-Log.',
+  { apply: z.boolean().optional().describe('true = wirklich ausfuehren; Standard: nur Vorschau') },
+  async ({ apply }) => {
+    const data = await postDaemon('/api/inbox/cleanup', { apply: apply === true });
     return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
   },
 );
@@ -506,7 +565,7 @@ server.tool(
  * Register this MCP-Stdio instance with the daemon's agent registry.
  * Best-effort: if the daemon is unreachable, we continue anyway.
  */
-async function registerWithDaemon(): Promise<void> {
+async function registerWithDaemon(): Promise<number> {
   // A1: Low-Level requestDaemon → HTTP-Status + Body sichtbar. Ein 500 (z.B. der
   // buildInstanceSpiffe-Misconfig) darf NICHT mehr als „daemon unreachable" verschluckt
   // werden; nur ein echter Transport-Fehler ist „unreachable".
@@ -519,6 +578,7 @@ async function registerWithDaemon(): Promise<void> {
       body: {
         agent_type: AGENT_TYPE,
         instance_id: INSTANCE_ID,
+        mailbox_kind: MAILBOX_KIND,
         metadata: { pid: process.pid, started_at: new Date().toISOString() },
       },
     });
@@ -526,10 +586,42 @@ async function registerWithDaemon(): Promise<void> {
       res.status >= 200 && res.status < 300
         ? { kind: 'ok' }
         : { kind: 'http', status: res.status, body: res.body };
+    if (outcome.kind === 'ok') {
+      try {
+        const parsed = JSON.parse(res.body) as { heartbeat_interval_ms?: number };
+        if (typeof parsed.heartbeat_interval_ms === 'number') heartbeatIntervalMs = parsed.heartbeat_interval_ms;
+      } catch {
+        // Antwort ohne JSON → Standardintervall
+      }
+    }
   } catch (err) {
     outcome = { kind: 'error', message: err instanceof Error ? err.message : String(err) };
   }
   process.stderr.write(`${formatRegisterOutcome(INSTANCE_ID, outcome)}\n`);
+  return outcome.kind === 'ok' ? 200 : outcome.kind === 'http' ? outcome.status : 0;
+}
+
+/** ADR-005a (B2): vom Daemon mitgeteiltes Heartbeat-Intervall (Default 5 s). */
+let heartbeatIntervalMs = 5000;
+
+function startHeartbeatLoop(): void {
+  heartbeatHandle = startHeartbeat({
+    intervalMs: heartbeatIntervalMs,
+    heartbeat: async () =>
+      (
+        await requestDaemon('/api/agent/heartbeat', {
+          baseUrl: DAEMON_URL,
+          dataDir: DATA_DIR,
+          method: 'POST',
+          body: { instance_id: INSTANCE_ID },
+        })
+      ).status,
+    register: async () => registerWithDaemon(),
+    onEvent: (event, detail) => {
+      // Nur Zustandswechsel loggen, keine Zeile je Takt.
+      if (event !== 'heartbeat_error') process.stderr.write(`[mcp-stdio] heartbeat ${event} ${detail ?? ''}\n`);
+    },
+  });
 }
 
 /**
@@ -574,6 +666,7 @@ function installShutdownHandlers(): void {
     if (shuttingDown) return;
     shuttingDown = true;
     try {
+      heartbeatHandle?.stop();
       // Unregister from agent registry (best-effort, fire-and-forget)
       unregisterFromDaemon();
       __resetDaemonClientCache();
@@ -607,6 +700,9 @@ async function main(): Promise<void> {
   installShutdownHandlers();
   // Register with daemon agent-registry (best-effort, non-blocking)
   await registerWithDaemon();
+  // ADR-005a (B2): Heartbeat auch dann starten, wenn die Erstregistrierung scheiterte —
+  // der erste 404 meldet die Instanz an, sobald der Daemon erreichbar ist.
+  startHeartbeatLoop();
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

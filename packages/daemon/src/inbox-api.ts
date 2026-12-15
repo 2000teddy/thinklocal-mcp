@@ -34,7 +34,20 @@ import type { AgentInbox } from './agent-inbox.js';
 import type { MeshManager } from './mesh.js';
 import type { RateLimiter } from './ratelimit.js';
 import type { Logger } from 'pino';
-import { normalizeAgentId, getAgentInstance, SpiffeUriError, SPIFFE_COMPONENT_REGEX } from './spiffe-uri.js';
+import {
+  normalizeAgentId,
+  SpiffeUriError,
+  SPIFFE_COMPONENT_REGEX,
+  isAddressedToSelf,
+  nodeIdentifierOf,
+  buildMailboxUri,
+  isValidMailboxName,
+  getAgentInstance,
+  parseSpiffeUri,
+  MAILBOX_NAME_REGEX,
+} from './spiffe-uri.js';
+import type { MeshPeer } from './mesh.js';
+import { collectMailboxes } from './mailboxes.js';
 import type { MeshEventBus } from './events.js';
 import type { AgentRegistry } from './agent-registry.js';
 import type { PairingStore } from './pairing.js';
@@ -43,6 +56,12 @@ export interface InboxApiDeps {
   inbox: AgentInbox;
   mesh: MeshManager;
   ownAgentId: string;
+  /**
+   * ADR-005a: alle eigenen Identitäten (emittierte, Legacy, kanonische). Post, deren
+   * Knoten-Kennung zu einer davon passt, wird lokal zugestellt (Loopback). Fehlt das
+   * Feld, gilt nur `ownAgentId`.
+   */
+  ownInboxUris?: readonly string[];
   ownPublicKeyPem: string;
   ownPrivateKeyPem: string;
   tlsDispatcher?: UndiciAgent;
@@ -59,6 +78,11 @@ export interface InboxApiDeps {
    * damit AGENT_MESSAGE_TX in das audit-log laeuft.
    */
   onSent?: (messageId: string, to: string) => void;
+  /**
+   * ADR-005a: Aufräumlauf (Vorschau oder Ausführung) für `POST /api/inbox/cleanup`.
+   * Fehlt er, antwortet die Route 501.
+   */
+  runCleanup?: (apply: boolean) => unknown;
 }
 
 interface SendBody {
@@ -66,6 +90,34 @@ interface SendBody {
   body: string | Record<string, unknown>;
   subject?: string;
   in_reply_to?: string;
+  /** ADR-005a: Ziel-Postfach auf dem Knoten von `to` (`codex`, `hermes`, …). */
+  to_agent?: string;
+  /** ADR-005a: eigenes Postfach des sendenden Agenten (für Antworten). */
+  from_agent?: string;
+}
+
+/**
+ * ADR-005a: Mesh-Peer zu einer Ziel-Adresse finden. Zuerst exakt über die normalisierte
+ * URI (bisheriges Verhalten), sonst über die Knoten-Kennung unter den online-Peers —
+ * damit `host/<PeerID>/agent/codex/instance/codex` den kanonischen Peer `node/<PeerID>`
+ * findet und `host/<id>/agent/codex/…` den Legacy-Peer `host/<id>/agent/claude-code`.
+ * Exportiert für Unit-Tests.
+ */
+export function resolveTargetPeer(
+  mesh: Pick<MeshManager, 'getPeer' | 'getOnlinePeers'>,
+  target: string,
+): MeshPeer | undefined {
+  const exact = mesh.getPeer(normalizeAgentId(target));
+  if (exact) return exact;
+  const wanted = nodeIdentifierOf(target);
+  for (const peer of mesh.getOnlinePeers()) {
+    try {
+      if (nodeIdentifierOf(peer.agentId) === wanted) return peer;
+    } catch {
+      // nicht parsebare Peer-ID → überspringen
+    }
+  }
+  return undefined;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -140,28 +192,68 @@ function requireLocal(request: FastifyRequest, reply: FastifyReply): boolean {
  * the API-layer validation stays in lock-step with the core URI
  * parser. Any drift would create an asymmetric write/read hole
  * (Gemini-Pro PC finding 2026-04-09, HIGH — caught mid-fix).
+ *
+ * CR #375 Runde 4: `isValidMailboxName` ist ein echter Teilbereich von
+ * `SPIFFE_COMPONENT_REGEX` (`[A-Za-z0-9._-]{1,64}` ohne reservierte und
+ * Punktnamen gegen `[A-Za-z0-9._-]+`). Die frühere zweite Prüfung war damit
+ * nicht mehr erreichbar und ist entfallen; die Kopplung an den URI-Parser
+ * sichert jetzt `assertMailboxSubsetOfSpiffe()` beim Laden des Moduls, damit
+ * ein Auseinanderlaufen der beiden Muster sofort auffällt statt still ein
+ * Schreib-/Leseloch zu öffnen.
  */
+/**
+ * CR #375 Runde 4: Zusicherung beim Laden — jeder Name, den `isValidMailboxName`
+ * durchlässt, muss auch `SPIFFE_COMPONENT_REGEX` genügen. Sonst wäre die
+ * Postfach-Validierung kein Teilbereich der URI-Validierung mehr.
+ */
+function assertMailboxSubsetOfSpiffe(): void {
+  for (const probe of ['a', 'codex', 'claude-code-1fce80b4', 'a.b', 'x_1', 'A-0.9']) {
+    if (isValidMailboxName(probe) && !SPIFFE_COMPONENT_REGEX.test(probe)) {
+      throw new Error(`mailbox regex drifted from SPIFFE component regex: ${probe}`);
+    }
+  }
+}
+assertMailboxSubsetOfSpiffe();
+
 function validateInstanceParam(
-  instance: string | undefined,
+  instance: unknown,
   reply: FastifyReply,
-): boolean {
-  if (instance !== undefined && !SPIFFE_COMPONENT_REGEX.test(instance)) {
+): instance is string | undefined {
+  if (instance === undefined) return true;
+  // CR #375: `typeof` zuerst. `MAILBOX_NAME_REGEX.test(true)` wuerde den Wert zu
+  // "true" wandeln, die Regex passieren und erst beim SQLite-Bind als TypeError
+  // (HTTP 500) auffallen. Der Leerstring wird hier ebenfalls abgewiesen, statt
+  // weiter oben per `|| undefined` still zur ungefilterten Sicht zu werden.
+  if (!isValidMailboxName(instance)) {
     void reply.code(400).send({
-      error: `for_instance must match ${SPIFFE_COMPONENT_REGEX.source}`,
+      error: `for_instance must match ${MAILBOX_NAME_REGEX.source} and must not be a reserved name`,
     });
     return false;
   }
   return true;
 }
 
+/**
+ * CR #375: `for_instance` aus Query oder Body lesen, ohne falsy-Werte still zu
+ * schlucken. Nur ein **fehlendes** Feld ist `undefined`; `""`, `false` oder `0`
+ * bleiben erhalten und laufen damit in `validateInstanceParam` auf HTTP 400.
+ */
+function readForInstance(source: Record<string, unknown> | undefined): unknown {
+  const raw = source?.['for_instance'];
+  return raw === undefined || raw === null ? undefined : raw;
+}
+
 export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): void {
-  const { inbox, mesh, ownAgentId, ownPrivateKeyPem, tlsDispatcher, rateLimiter, log, eventBus, agentRegistry, pairingStore, onSent } = deps;
+  const { runCleanup } = deps;
+  const { inbox, mesh, ownAgentId, ownInboxUris, ownPrivateKeyPem, tlsDispatcher, rateLimiter, log, eventBus, agentRegistry, pairingStore, onSent } = deps;
 
   /**
    * Rate-Limiting Gate. Nutzt den vorhandenen RateLimiter aus dem Daemon
    * (falls uebergeben), mit Caller-IP als Key. Verhindert, dass ein
    * kompromittierter/fehlerhafter MCP-Client den Inbox-SQLite flooden kann.
    */
+  const ownUris: readonly string[] = ownInboxUris && ownInboxUris.length > 0 ? ownInboxUris : [ownAgentId];
+
   function checkRate(request: FastifyRequest, reply: FastifyReply, op: string): boolean {
     if (!rateLimiter) return true;
     const key = `inbox:${op}:${request.ip}`;
@@ -196,12 +288,70 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     //     spiffe://thinklocal/host/X/agent/Y
     // would fall through to the remote peer path and fail with 404.
     // (GPT-5.4 gotcha, consensus 2026-04-08.)
+    // ADR-005a: `to_agent` adressiert ein benanntes Postfach auf dem Knoten von `to`.
+    if (body.to_agent !== undefined && !isValidMailboxName(body.to_agent)) {
+      return reply
+        .code(400)
+        .send({ error: `to_agent must match ${MAILBOX_NAME_REGEX.source} and must not be a reserved name` });
+    }
+    if (body.from_agent !== undefined && !isValidMailboxName(body.from_agent)) {
+      return reply
+        .code(400)
+        .send({ error: `from_agent must match ${MAILBOX_NAME_REGEX.source} and must not be a reserved name` });
+    }
+    let target = body.to;
     let normalizedTo: string;
+    // CR #375 Runde 6: Eine Rundruf-Adresse ist KEINE gültige SPIFFE-URI — weder `*` als
+    // Instanz noch `*` als Agententyp passt auf `SPIFFE_COMPONENT_REGEX`. Für die Prüfung
+    // wird deshalb eine Sonde mit Platzhaltern gebaut; aus ihr kommen Knoten-Kennung und
+    // gewünschter Agententyp. Runde 5 hatte nur das `/instance/*` abgeschnitten, womit
+    // `…/agent/*/instance/*` weiter an HTTP 400 scheiterte und eine Rundruf-Adresse ohne
+    // `agentRegistry` in den Remote-Pfad durchfiel (dort warf `resolveTargetPeer`
+    // ungefangen → HTTP 500).
+    const isBroadcast = body.to.endsWith('/instance/*');
+    let broadcastProbe = '';
+    let broadcastWantedType: string | undefined;
     try {
-      normalizedTo = normalizeAgentId(body.to);
+      if (body.to_agent !== undefined) {
+        if (isBroadcast) {
+          return reply.code(400).send({ error: 'to_agent cannot be combined with a broadcast target' });
+        }
+        target = buildMailboxUri(body.to, body.to_agent);
+      }
+      if (isBroadcast) {
+        broadcastProbe = body.to.replace(/\/instance\/\*$/, '/instance/x').replace(/\/agent\/\*\//, '/agent/x/');
+        const parsed = parseSpiffeUri(broadcastProbe);
+        broadcastWantedType =
+          parsed.kind === 'host' && !body.to.includes('/agent/*/') ? parsed.agentType : undefined;
+        normalizedTo = normalizeAgentId(broadcastProbe);
+      } else {
+        normalizedTo = normalizeAgentId(target);
+      }
     } catch (err) {
       const msg = err instanceof SpiffeUriError ? err.message : String(err);
       return reply.code(400).send({ error: `invalid target SPIFFE-URI: ${msg}` });
+    }
+    if (isBroadcast) {
+      // Ein Rundruf gilt nur den Postfächern DIESES Rechners; eine fremde Knoten-Kennung
+      // wurde sonst still lokal zugestellt und als Erfolg gemeldet.
+      if (!isAddressedToSelf(broadcastProbe, ownUris)) {
+        return reply.code(400).send({ error: 'broadcast targets only this node' });
+      }
+      if (!agentRegistry) {
+        return reply.code(501).send({ error: 'broadcast requires the local agent registry' });
+      }
+    }
+    // CR #375 Runde 4: Auch eine direkt in `to` übergebene 4-Komponenten-Adresse muss einen
+    // gültigen Postfachnamen tragen. Bisher prüfte nur `to_agent`; `…/instance/haus` oder
+    // `…/instance/.foo` kam durch, wurde remote signiert und verschickt und lokal von
+    // `store()` erst beim Speichern abgelehnt. Broadcast (`/instance/*`) bleibt ausgenommen.
+    if (!target.endsWith('/instance/*')) {
+      const targetInstance = getAgentInstance(target);
+      if (targetInstance !== undefined && !isValidMailboxName(targetInstance)) {
+        return reply.code(400).send({
+          error: `invalid mailbox name in target URI: must match ${MAILBOX_NAME_REGEX.source} and must not be a reserved name`,
+        });
+      }
     }
 
     const bodyStr = typeof body.body === 'string' ? body.body : JSON.stringify(body.body);
@@ -216,25 +366,35 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     const messageId = randomUUID();
     const payload: AgentMessagePayload = {
       message_id: messageId,
-      to: body.to,
+      to: target,
       subject: body.subject,
       body: body.body,
       in_reply_to: body.in_reply_to,
       sent_at: new Date().toISOString(),
+      ...(body.from_agent !== undefined ? { from_mailbox: body.from_agent } : {}),
     };
 
     // ---- BROADCAST PATH ----
-    if (body.to.endsWith('/instance/*') && agentRegistry) {
-      const instances = agentRegistry.list();
+    if (isBroadcast && agentRegistry) {
+      // ADR-005a (Hermes-Befund B3 vom 18.11.): nur Instanzen des adressierten
+      // Agententyps; `agent/*/instance/*` erreicht alle.
+      const wantedType = broadcastWantedType;
+      const instances = agentRegistry
+        .list()
+        .filter((inst) => wantedType === undefined || inst.agentType === wantedType);
       const results: Array<{ instance_id: string; status: string }> = [];
       for (const inst of instances) {
+        // CR #375 Runde 6: je Instanz eine GÜLTIGE Adresse bauen. `${normalizedTo}/instance/<id>`
+        // ergab bei einer kanonischen Knoten-URI (`node/<PeerID>`) eine Adresse ohne
+        // Agententyp, die `store()` nicht einordnen kann.
         const targetPayload: AgentMessagePayload = {
           ...payload,
           message_id: randomUUID(),
-          to: `${normalizedTo}/instance/${inst.instanceId}`,
+          to: buildMailboxUri(broadcastProbe, inst.instanceId, inst.agentType),
         };
-        inbox.store(ownAgentId, targetPayload);
-        results.push({ instance_id: inst.instanceId, status: 'delivered' });
+        // CR #375 Runde 5: den tatsaechlichen Ausgang melden statt pauschal 'delivered'.
+        const r = inbox.store(ownAgentId, targetPayload);
+        results.push({ instance_id: inst.instanceId, status: r.status });
       }
       log?.info({ to: body.to, fanout: results.length }, 'AGENT_MESSAGE broadcast');
       eventBus?.emit('inbox:new', { from: ownAgentId, message_id: messageId, to: body.to, broadcast: true, fanout: results.length });
@@ -252,11 +412,11 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     // ADR-005: compare against the normalised 3-component URI so a
     // 4-component target like `spiffe://…/agent/claude-code/instance/alpha`
     // also resolves to loopback when alpha runs on this daemon.
-    if (normalizedTo === ownAgentId) {
+    if (normalizedTo === ownAgentId || isAddressedToSelf(target, ownUris)) {
       const result = inbox.store(ownAgentId, payload);
       log?.info(
         {
-          to: body.to,
+          to: target,
           normalized_to: normalizedTo,
           message_id: messageId,
           subject: body.subject ?? null,
@@ -264,35 +424,48 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
         },
         'AGENT_MESSAGE loopback (sibling-agent on same daemon)',
       );
-      onSent?.(messageId, body.to);
+      // CR #375 Runde 4: Eine von `store()` abgelehnte Nachricht ist nicht gesendet. Vorher
+      // schrieb dieser Pfad `AGENT_MESSAGE_TX` ins Audit und meldete HTTP 200 `sent`.
+      if (result.status === 'rejected') {
+        return reply.code(400).send({
+          error: 'message rejected by inbox',
+          reason: result.reason ?? 'rejected',
+          message_id: messageId,
+        });
+      }
+      onSent?.(messageId, target);
       // ADR-004 Phase 3: Push-Notification fuer loopback-Zustellung
       if (result.status === 'delivered') {
         eventBus?.emit('inbox:new', {
           from: ownAgentId,
           message_id: messageId,
           subject: body.subject ?? null,
-          to: body.to,
+          to: target,
           // ADR-043 (TL-11): Ziel-Instanz für den Wake-Emitter (additiv; null = daemon-level → kein Wake).
-          to_agent_instance: getAgentInstance(body.to) ?? null,
+          // CR #375 Runde 3: das TATSÄCHLICH gespeicherte Postfach, nicht der rohe Name aus der
+          // Zieladresse — bei Umleitung in den Hausbriefkasten liegt die Nachricht dort nicht.
+          to_agent_instance: result.to_agent_instance ?? null,
         });
       }
       return {
         status: 'sent',
         delivery: 'loopback',
+        to: target,
         message_id: messageId,
         sent_at: payload.sent_at,
         inbox_status: result.status,
+        ...(result.reason !== undefined ? { inbox_reason: result.reason } : {}),
       };
     }
 
     // ---- REMOTE PEER PATH ----
     // Use the normalised URI for peer lookup — the mesh key is the
     // 3-component daemon URI, not the 4-component instance URI.
-    const peer = mesh.getPeer(normalizedTo);
+    const peer = resolveTargetPeer(mesh, target);
     if (!peer || !peer.endpoint) {
       return reply.code(404).send({
         error: 'peer not found in mesh',
-        target: body.to,
+        target,
         hint: 'Use discover_peers to see known agents',
       });
     }
@@ -301,8 +474,8 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     // The incoming path (onMessage in index.ts) already checks isPaired(),
     // but the outbound path must also gate on pairing status to prevent a
     // local MCP client from sending messages to discovered-but-unpaired nodes.
-    if (pairingStore && !pairingStore.isPaired(normalizedTo)) {
-      log?.warn({ to: body.to, normalizedTo }, 'outbound AGENT_MESSAGE blocked: peer not paired');
+    if (pairingStore && !pairingStore.isPaired(normalizedTo) && !pairingStore.isPaired(peer.agentId)) {
+      log?.warn({ to: target, normalizedTo, peer: peer.agentId }, 'outbound AGENT_MESSAGE blocked: peer not paired');
       return reply.code(403).send({
         error: 'peer not paired',
         target: body.to,
@@ -341,7 +514,7 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
       let ackReason: string | undefined;
       try {
         const ackBody = new Uint8Array(await res.arrayBuffer());
-        const peerInfo = mesh.getPeer(normalizedTo);
+        const peerInfo = mesh.getPeer(peer.agentId) ?? peer;
         const peerPublicKey = peerInfo?.agentCard?.publicKey;
         if (peerPublicKey && ackBody.length > 0) {
           const signed = deserializeSignedMessage(ackBody);
@@ -370,10 +543,11 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
       } catch (ackErr) {
         log?.warn({ to: body.to, message_id: messageId, err: ackErr instanceof Error ? ackErr.message : String(ackErr) }, 'ACK-Signatur ungueltig');
       }
-      onSent?.(messageId, body.to);
+      onSent?.(messageId, target);
       return {
         status: 'sent',
         delivery: 'remote',
+        to: target,
         message_id: messageId,
         sent_at: payload.sent_at,
         peer_status: res.status,
@@ -421,9 +595,11 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     // SQLite, but a hostile value would still poison the prepared-
     // statement placeholder cache, so we reject anything not matching
     // our canonical regex before reaching the store layer.
-    const forInstance = query['for_instance'];
+    const forInstance = readForInstance(query);
     if (!validateInstanceParam(forInstance, reply)) return;
-    const includeLegacy = query['include_legacy'] === 'true';
+    // ADR-005a: Hausbriefkasten ist in der Postfach-Sicht standardmäßig dabei (B3);
+    // nur `include_legacy=false` blendet ihn aus.
+    const includeLegacy = query['include_legacy'] !== 'false';
 
     const messages = inbox.list({
       unreadOnly: query['unread'] === 'true',
@@ -435,7 +611,7 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     });
     return {
       count: messages.length,
-      unread_total: inbox.unreadCount(),
+      unread_total: forInstance ? inbox.unreadCount({ forInstance, includeLegacy }) : inbox.unreadCount(),
       for_instance: forInstance ?? null,
       include_legacy: includeLegacy,
       messages: messages.map((m) => {
@@ -449,6 +625,11 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
           from: m.from_agent,
           to: m.to_agent,
           to_instance: m.to_agent_instance,
+          // ADR-005a: lesbare Zuordnung — Postfachname oder `haus` (an den Rechner allgemein / Altbestand)
+          mailbox: m.to_agent_instance ?? 'haus',
+          from_instance: m.from_agent_instance ?? null,
+          // ADR-005a: von der Müllsammlung aus diesem aufgelösten Postfach in den Hausbriefkasten verschoben
+          moved_from: m.moved_from_instance ?? null,
           subject: m.subject,
           body: tryParseJson(m.body),
           in_reply_to: m.in_reply_to,
@@ -471,28 +652,95 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     };
   });
 
+  /**
+   * ADR-005a (Hermes-Befund B4): mark-read und archive nur für den Empfänger.
+   *   - mit `for_instance`: eigene Post und Hausbriefkasten (dort nur für dieses Postfach);
+   *     an ein ANDERES Postfach adressierte Post → 403.
+   *   - ohne `for_instance` (Altclient): nur Hausbriefkasten, und zwar im Postfach `(legacy)`;
+   *     an ein Postfach adressierte Post → 403, damit ein Altclient sie nicht wegliest.
+   * Grenze: Der Postfachname ist nicht zertifikatsbestätigt; das schützt vor Versehen,
+   * nicht vor einem böswilligen lokalen Prozess (siehe ADR-005a).
+   */
+  function recipientGate(
+    messageId: string,
+    forInstance: string | undefined,
+    reply: FastifyReply,
+  ): boolean {
+    const row = inbox.findByMessageId(messageId);
+    if (!row) return true; // „not_found" meldet der Aufrufer wie bisher
+    if (row.to_agent_instance === null) return true;
+    if (forInstance !== undefined && row.to_agent_instance === forInstance) return true;
+    // CR #375: `mailbox` NICHT mitsenden — das verriet dem Aufrufer den fremden
+    // Postfachnamen, den er gerade nicht kennen durfte.
+    void reply.code(403).send({
+      error: 'message is addressed to another mailbox',
+      message_id: messageId,
+      hint: 'only the recipient may mark-read or archive; pass for_instance=<own mailbox>',
+    });
+    return false;
+  }
+
   // ---- POST /api/inbox/mark-read ----
   server.post('/api/inbox/mark-read', async (request: FastifyRequest, reply: FastifyReply) => {
     if (!requireLocal(request, reply)) return;
     if (!checkRate(request, reply, 'mark-read')) return;
-    const body = request.body as { message_id?: string } | undefined;
-    if (!body?.message_id) {
+    const body = request.body as Record<string, unknown> | undefined;
+    if (typeof body?.['message_id'] !== 'string' || body['message_id'] === '') {
       return reply.code(400).send({ error: 'missing message_id' });
     }
-    const ok = inbox.markRead(body.message_id);
-    return { status: ok ? 'marked_read' : 'not_found_or_already_read', message_id: body.message_id };
+    const messageId = body['message_id'];
+    const forInstance = readForInstance(body);
+    if (!validateInstanceParam(forInstance, reply)) return;
+    if (!recipientGate(messageId, forInstance, reply)) return;
+    const ok = inbox.markRead(messageId, forInstance);
+    return { status: ok ? 'marked_read' : 'not_found_or_already_read', message_id: messageId };
   });
 
   // ---- POST /api/inbox/archive ----
   server.post('/api/inbox/archive', async (request: FastifyRequest, reply: FastifyReply) => {
     if (!requireLocal(request, reply)) return;
     if (!checkRate(request, reply, 'archive')) return;
-    const body = request.body as { message_id?: string } | undefined;
-    if (!body?.message_id) {
+    const body = request.body as Record<string, unknown> | undefined;
+    if (typeof body?.['message_id'] !== 'string' || body['message_id'] === '') {
       return reply.code(400).send({ error: 'missing message_id' });
     }
-    const ok = inbox.archive(body.message_id);
-    return { status: ok ? 'archived' : 'not_found', message_id: body.message_id };
+    const messageId = body['message_id'];
+    const forInstance = readForInstance(body);
+    if (!validateInstanceParam(forInstance, reply)) return;
+    if (!recipientGate(messageId, forInstance, reply)) return;
+    const ok = inbox.archive(messageId, forInstance);
+    return { status: ok ? 'archived' : 'not_found', message_id: messageId };
+  });
+
+  // ---- POST /api/inbox/cleanup ----
+  // ADR-005a: Müll leeren. Ohne `apply: true` nur Vorschau (Anzahl und Größe je Postfach und Schritt).
+  server.post('/api/inbox/cleanup', async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!requireLocal(request, reply)) return;
+    if (!checkRate(request, reply, 'cleanup')) return;
+    if (!runCleanup) return reply.code(501).send({ error: 'cleanup not configured' });
+    const body = (request.body ?? {}) as { apply?: unknown };
+    return runCleanup(body.apply === true);
+  });
+
+  // ---- GET /api/inbox/mailboxes ----
+  // ADR-005a: welche Postfächer gibt es auf diesem Knoten? Vereinigung aus registrierten
+  // (gerade laufenden) Agenten und Postfächern mit Post. Lokal-only wie alle Inbox-Routen.
+  server.get('/api/inbox/mailboxes', async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!requireLocal(request, reply)) return;
+    if (!checkRate(request, reply, 'list')) return;
+    const addressOf = (name: string): string | null => {
+      try {
+        return buildMailboxUri(ownAgentId, name);
+      } catch {
+        return null;
+      }
+    };
+    const { mailboxes, house } = collectMailboxes(agentRegistry, inbox);
+    return {
+      node: ownAgentId,
+      mailboxes: mailboxes.map((m) => ({ ...m, address: addressOf(m.mailbox) })),
+      house,
+    };
   });
 
   // ---- GET /api/inbox/unread ----
@@ -504,9 +752,9 @@ export function registerInboxApi(server: FastifyInstance, deps: InboxApiDeps): v
     if (!requireLocal(request, reply)) return;
     if (!checkRate(request, reply, 'unread')) return;
     const query = request.query as Record<string, string | undefined>;
-    const forInstance = query['for_instance'];
+    const forInstance = readForInstance(query);
     if (!validateInstanceParam(forInstance, reply)) return;
-    const includeLegacy = query['include_legacy'] === 'true';
+    const includeLegacy = query['include_legacy'] !== 'false';
     return {
       unread_count: inbox.unreadCount({
         fromAgent: query['from'] || undefined,

@@ -34,6 +34,9 @@ import {
 import { createMcporterLocalExec } from './mcp-mcporter-exec.js';
 import { registerDashboardApi } from './dashboard-api.js';
 import { registerInboxApi } from './inbox-api.js';
+import { isAddressedToSelf } from './spiffe-uri.js';
+import { collectMailboxes } from './mailboxes.js';
+import { runInboxCleanup } from './inbox-cleanup.js';
 import { AgentRegistry } from './agent-registry.js';
 import { registerAgentApi } from './agent-api.js';
 import { WakeCoalescer, registerWakeEmitter, type WakeEventBus } from './wake-contract.js';
@@ -302,6 +305,11 @@ async function main(): Promise<void> {
     certIssuerIsAttesting,
   });
   const { selfIdentityUri, emitCanonical, canonicalSelfUri } = idDecision;
+  // ADR-005a: alle eigenen Identitäten, unter denen Post an diesen Knoten adressiert sein darf
+  // (emittierte, Legacy und — falls vorhanden — kanonische). Nur die Knoten-Kennung zählt.
+  const ownInboxUris: string[] = [selfIdentityUri, identity.spiffeUri, canonicalSelfUri].filter(
+    (u): u is string => typeof u === 'string' && u.length > 0,
+  );
   if (idDecision.blockedReason) {
     // emit_canonical_sender ist aktiv (Default true seit ADR-022 Phase 3), aber die Vorbedingung
     // (kanonischer Cert-SAN + attestierender Issuer) ist nicht erfüllt → Fail-safe: Legacy
@@ -738,6 +746,15 @@ async function main(): Promise<void> {
     // T2.4-Folge: Self-Resource-Attribute (cache-bewusst) über die Agent-Card exponieren,
     // damit Peers die place-or-refuse-relevante Kapazität sehen. Quelle = Registry-Side-Map.
     getNodeResources: () => registry.getNodeResources(selfIdentityUri),
+    // ADR-005a: Agenten-Postfächer für Peers (discover_peers). Closure wird erst zur
+    // Request-Zeit aufgerufen → agentRegistry/agentInbox sind dann initialisiert.
+    getMailboxes: () =>
+      collectMailboxes(agentRegistry, agentInbox).mailboxes.map((m) => ({
+        name: m.mailbox,
+        online: m.online,
+        kind: m.kind,
+        last_seen_at: m.last_seen_at,
+      })),
     // ADR-022: tolerante, PeerID-gekeyte Auflösung (behebt Root-Cause (a) des
     // SKILL_ANNOUNCE-403 „Unknown sender"). Auflösung via mesh, nicht via
     // OS-/Hostname-URI. Siehe MeshManager.resolvePeerPublicKey.
@@ -894,7 +911,10 @@ async function main(): Promise<void> {
           const msg = envelope.payload as AgentMessagePayload;
           let ack: AgentMessageAckPayload;
 
-          if (msg.to !== selfIdentityUri) {
+          // ADR-005a (B1): Zuordnung über die Knoten-Kennung, nicht über exakten String-
+          // Vergleich — sonst scheitern Postfach-Adressen `host/<PeerID>/agent/<typ>/instance/<name>`
+          // auf kanonischen Knoten mit „recipient mismatch". Fremde Knoten bleiben abgelehnt.
+          if (!isAddressedToSelf(msg.to, ownInboxUris)) {
             ack = {
               message_id: msg.message_id,
               received_at: new Date().toISOString(),
@@ -953,7 +973,8 @@ async function main(): Promise<void> {
                 message_id: msg.message_id,
                 received_at: new Date().toISOString(),
                 status: 'delivered',
-                reason: result.status === 'duplicate' ? 'already in inbox' : undefined,
+                // ADR-005a: z. B. „Empfänger beendet, in Hausbriefkasten verschoben"
+                reason: result.status === 'duplicate' ? 'already in inbox' : result.reason,
               };
               // SECURITY (GPT-5.4 retro LOW): nur fresh deliveries auditieren,
               // nicht Duplikate — sonst wird das Audit-Log unnoetig noisy.
@@ -1220,13 +1241,59 @@ async function main(): Promise<void> {
     daemonSpiffeUri: selfIdentityUri,
     inboxSchemaVersion: 1,
     log,
+    // ADR-005a: Postfach-Register für Übersicht und Müllsammlung
+    onMailboxSeen: (mailbox, kind, agentType) => agentInbox.touchMailbox(mailbox, kind, agentType),
   });
+
+  // ADR-005a: Müllsammlung/Archiv der Agenten-Postfächer (Fristen in config.inbox, 0 = aus).
+  const runInboxCleanupNow = (apply: boolean) =>
+    runInboxCleanup(
+      {
+        inbox: agentInbox,
+        config: config.inbox,
+        hostname: config.daemon.hostname,
+        isOnline: (mailbox) => agentRegistry.get(mailbox) !== undefined,
+        audit: (details) => audit.append('INBOX_CLEANUP', selfIdentityUri, details),
+      },
+      apply,
+    );
+  let inboxCleanupTimer: ReturnType<typeof setInterval> | null = null;
+  let inboxCleanupFirst: ReturnType<typeof setTimeout> | null = null;
+  if (config.inbox.cleanup_interval_minutes > 0) {
+    const tick = (): void => {
+      try {
+        const r = runInboxCleanupNow(true);
+        // CR #375 Runde 6: auch ein Lauf, der nur leere fluechtige Postfaecher aufloest,
+        // bekommt seine Zeile — `steps` bleibt dabei leer.
+        if (r.steps.length > 0 || r.dissolved_mailboxes.length > 0 || r.export_skipped) {
+          log.info(
+            { steps: r.steps.length, dissolved: r.dissolved_mailboxes.length, exported: r.exported_files.length, export_skipped: r.export_skipped },
+            '[inbox-cleanup] Aufräumlauf',
+          );
+        }
+      } catch (err) {
+        log.warn({ err }, '[inbox-cleanup] Aufräumlauf fehlgeschlagen (non-fatal)');
+      }
+    };
+    // Erster Lauf erst nach 10 min: laufende Agenten haben sich dann nach einem Neustart
+    // wieder gemeldet und werden nicht versehentlich als verwaist behandelt.
+    // CR #375 Runde 2: Das Intervall startet ERST nach der Schonfrist. Vorher lief
+    // `setInterval` parallel und feuerte bei `cleanup_interval_minutes < 10` schon
+    // vor Ablauf der 10 Minuten.
+    inboxCleanupFirst = setTimeout(() => {
+      tick();
+      inboxCleanupTimer = setInterval(tick, config.inbox.cleanup_interval_minutes * 60_000);
+      inboxCleanupTimer.unref();
+    }, 10 * 60_000);
+    inboxCleanupFirst.unref();
+  }
 
   // 8c3. Agent-to-Agent Messaging API
   registerInboxApi(cardServer.getServer(), {
     inbox: agentInbox,
     mesh,
     ownAgentId: selfIdentityUri,
+    ownInboxUris,
     ownPublicKeyPem: identity.publicKeyPem,
     ownPrivateKeyPem: identity.privateKeyPem,
     tlsDispatcher,
@@ -1235,6 +1302,7 @@ async function main(): Promise<void> {
     eventBus,
     agentRegistry,
     pairingStore,
+    runCleanup: (apply) => runInboxCleanupNow(apply),
     onSent: (messageId, to) => {
       audit.append('AGENT_MESSAGE_TX', to, messageId);
       eventBus.emit('audit:new', {
@@ -1756,6 +1824,8 @@ async function main(): Promise<void> {
     mesh.stopHeartbeatLoop();
     taskManager.stop();
     agentRegistry.stop();
+    if (inboxCleanupTimer) clearInterval(inboxCleanupTimer);
+    if (inboxCleanupFirst) clearTimeout(inboxCleanupFirst);
     capActivation.close();
     vault.close();
     agentInbox.close();

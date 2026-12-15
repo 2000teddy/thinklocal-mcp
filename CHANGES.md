@@ -29,6 +29,91 @@ mit und ohne Terminal bestanden.
 eigenen Plan mit Christians OK. Kein Deploy, kein Neustart.
 Details: `changes/2026-12-14_keychain-passphrase-nicht-loggen.md`.
 
+## [Unreleased] — 2026-12-14 18:32
+
+### feat(inbox): ADR-005a — Postfächer je Agent, fest und flüchtig, mit Müllsammlung (2026-12-14 18:32)
+Branch `agent/claude-code/adr005-agent-postfaecher`, Basis `main` @ `e8870bd`. Auftrag Christian
+14.12.2026 18:03 MEZ („Ja, bauen"). Behebt die TH01-Befunde B1–B4 vom 18.11.2026:
+Zuordnung über die Knoten-Kennung (Post an `codex`/`hermes` auf `node/<PeerID>`- und Legacy-Knoten),
+Heartbeat in mcp-stdio, Hausbriefkasten mit Gelesen-Status je Postfach (Schema v4, additiv),
+mark-read/archive nur für den Empfänger (403), `to_agent`/`from_mailbox`, `GET /api/inbox/mailboxes`,
+`capabilities.mailboxes` in der Agent-Card. MCP: `read_inbox`, `unread_messages_count`,
+`mark_message_read`, `archive_message` arbeiten auf dem eigenen Postfach; `discover_peers` zeigt
+Postfächer je Rechner. Kombiniertes Modell (Christian, 18:15 MEZ): feste Postfächer über
+`TLMCP_AGENT_NAME`, sonst flüchtig `<typ>-<8 Hex>`; Müllsammlung (24 h ohne Heartbeat → auflösen,
+ungelesen in den Hausbriefkasten; gelesen 30 Tage, Haus 90 Tage → Archiv; Archiv > 365 Tage monatsweise
+als `.jsonl.gz` aufs NAS, erst nach Gegenprobe aus der DB), `[inbox]`-Konfiguration, MCP `inbox_cleanup`
+(Vorschau, Ausführen nur mit `apply`), Audit `INBOX_CLEANUP`.
+**CR-Nacharbeit (19:45):** Review-of-Record über `agy --sandbox` (Gemini 4 Neon) ergab in Runde 1
+CHANGES REQUESTED mit HIGH 3 / MEDIUM 10 / LOW 8 / NIT 4. Behoben: konfiguriertes `export_dir` ohne
+erreichbaren Mount exportiert nicht mehr lokal und löscht keine DB-Zeilen (H2); der Exporter
+räumt die Temp-Datei auf, `fsync` läuft auf dem schreibenden FD und die Gegenprobe prüft die
+Zeilenzahl vor dem `rename` (H1); mark-read/archive ohne `for_instance` schreibt nicht mehr global,
+sondern in das unerreichbare Postfach `(legacy)`, und der 403-Body nennt kein fremdes Postfach mehr
+(H3); `for_instance` wird strikt typgeprüft (400 statt 500), gerettete Post wird nicht im selben
+Wartungslauf archiviert, und `.`/`..`/`haus` sind als Postfachnamen abgewiesen.
+**Runde 2** (CHANGES REQUESTED, HIGH 1 / MEDIUM 3 / LOW 2) traf die H2-Behebung selbst: ein vorhandenes
+Elternverzeichnis belegt keinen eingehängten Mount. Jetzt muss das Ziel selbst existieren, unter einer
+NAS-Wurzel zusätzlich deren Sentinel; die `NOT IN`-Liste ist durch die additive Spalte `moved_to_house_at`
+ersetzt; `resolveMailbox`, das Zod-Schema und `AgentInbox.store()` nutzen dieselbe Namensprüfung.
+**Runde 3** (HIGH 0 / MEDIUM 3 / LOW 3 / NIT 2) traf erneut die Nacharbeit: die Pfad-Heuristik für
+`export_dir` ist durch die Markerdatei `.thinklocal-archiv` im Zielordner ersetzt, das Auslagern läuft vor
+den Archivschritten (Vorschau und Ausführung stimmen überein), und eine Zieladresse mit ungültiger
+Instanz wird abgelehnt statt still umgeleitet.
+**Runde 4** (HIGH 0 / MEDIUM 1 / LOW 3 / NIT 1): eine von der Inbox abgelehnte Zustellung wird nicht mehr
+als `sent` quittiert, die Zieladresse wird vor dem Senden geprüft, die Vorschau zählt nicht doppelt, das
+Audit nennt nur tatsächlich ausgelagerte Nachrichten, und `makeFileExporter` prüft die Erreichbarkeit vor
+jedem Schreibvorgang. Tests: 2262 grün (24 Regressionstests).
+**Kein** Rollout, **kein** Daemon-Neustart.
+Details: `docs/architecture/ADR-005a-postfaecher-je-agent-feste-namen.md`, `changes/2026-12-14_adr005a-postfaecher.md`.
+**Runde 5** (HIGH 0 / MEDIUM 6 / LOW 4 / NIT 2) ging erstmals seit Runde 1 wieder über Tests und Doku: drei
+Regressionstests prüften an der Sache vorbei (der Aufräumpfad des Exporters wurde nie betreten, die
+„liegengebliebene" Temp-Datei trug nie den kollidierenden Namen, und ein Vergleich stellte `[]` gegen
+`[]`), die Runde-4-Nachbesserungen waren ungetestet, und die Namensprüfung bei `POST /api/agent/register`
+ebenfalls. Beim Nachrüsten des Rundruf-Tests kam heraus, dass der typgefilterte Rundruf
+(`…/instance/*`) **nie funktioniert hat**: `normalizeAgentId()` weist `*` ab und lieferte HTTP 400,
+bevor der Rundruf-Zweig lief. Behoben, dazu die Doku-Befunde (Altclient-Verhalten in der ADR, Spaltenzahl
+v4, Befundnummern, `[inbox]`-Platzierung) und eine vollständige Offenlegung der Runde-1-Befunde in
+`changes/`.
+**Runde 6** (drei Teile; Teil 2 — der Inbox-Kern — **APPROVE**, Teil 1 und 3 CHANGES REQUESTED, zusammen
+HIGH 0 / MEDIUM 5 / LOW 5 / NIT 3) traf erneut die Nacharbeit: der Rundruf-Fix aus Runde 5 war
+unvollständig (`…/agent/*/instance/*` blieb unerreichbar) und hatte drei neue Löcher geöffnet — ein
+Rundruf an einen fremden Rechner wurde still lokal zugestellt, eine kanonische Knoten-URI baute
+Zieladressen ohne Agententyp, und ohne lokale Registry endete er in HTTP 500 statt 400. Alles behoben und
+mit Tests belegt; dazu drei zu lasche Tests der Vorrunde geschärft.
+**Runde 7** (Bestätigungslauf über den eingefrorenen Kopf, drei Teile): **Code APPROVE** (0/0/0/0);
+Tests 0/1/0/0 — der TOCTOU-Integrationsfall aus Runde 6 löste den Ausfall erst nach dem Lauf aus und war
+auch ohne jede TOCTOU-Prüfung grün, ersetzt durch zwei tragfähige Fälle; Doku 0/3/1/0 — alle vier
+Befunde trafen die COMPLIANCE-Zeile #375 (PC-Nachweis noch vom Doku-Commit, „eslint ohne Fehler“,
+„vier Teile“ ohne Teil 4, eine behauptete Korrektur, die im CO-Block nicht vollzogen war) und sind
+eingearbeitet. Tests: 2279 grün (39 Regressionstests).
+**Runde 8** (Lauf nur über die Nacharbeit der Runde 7): **APPROVE**, HIGH 0 / MEDIUM 0 / LOW 3 / NIT 1.
+Beide neuen Testfälle als tautologiefrei bestätigt; zu Recht gerügt blieb, dass die **Übergabe** des
+`stillReachable`-Hakens von `runInboxCleanup` an `makeFileExporter` ungetestet war — dafür gibt es jetzt
+einen dritten Fall über einen `exists`-Haken in `CleanupDeps` (per Mutation geprüft: Argument entfernt →
+genau dieser Test wird rot). Dazu drei Doku-Angleichungen. Tests: 2280 grün (40 Regressionstests).
+**Runde 9** (Lauf über den Zuwachs seit dem letzten echten Review, `153fd84..0f67830` — Runde-8-Nacharbeit,
+Merge von `main` mit PR #376 und die wiederhergestellte Compliance-Zeile): **Code und Integration APPROVE
+0/0/0/0**; Doku CHANGES REQUESTED 1/4/4/1, zusammen zehn Befunde — **alle zehn trafen meine eigene Arbeit**, darunter
+als HIGH, dass der Merge die Statuszelle #374 auf `(offen, base=main)` zurückgesetzt hatte, während Zeile
+#375 unverändert behauptete, sie gezogen zu haben. Alle eingearbeitet; Einzelheiten in `changes/`.
+**Runde 10 und 11** (zwei Bestätigungsstufen über die Doku-Nacharbeit selbst, kein Code): CHANGES
+REQUESTED 0/1/2/2 und 0/1/1/1 — darunter ein eigener Rechenfehler (`1+4+4+1` sind zehn Befunde, nicht
+neun, an vier Stellen behauptet), ein in der Zeile #375 stehengebliebener Widerspruch und drei
+Buchführungsfehler der Nacharbeit. Alle eingearbeitet. Die Beschreibung der letzten Stufe ist
+notwendigerweise ungeprüft und wird nicht als geprüft ausgegeben.
+**Compliance** (Stand 2026-12-15 06:19, auf den Kopf `3ebcf1d` gezogen): `COMPLIANCE-TABLE.md` Zeile #375 —
+CO ⚠️ (`pal:consensus` PATH-gesperrt, Ersatz: ADR-005a, begleitend zum Code entstanden), CG n/a, TS ✅
+(158 Dateien / 2303 Tests lokal und in CI grün, `tsc --noEmit` sauber), **CR ⏳** (elf Runden gelaufen;
+Code APPROVE in Runde 7, Nacharbeit APPROVE in Runde 8, Zuwachs und Merge-Integration APPROVE in Runde 9 —
+jede Runde fand noch etwas; die Doku-Nacharbeit ist in den Runden 10 und 11 gegengelesen, offen ist
+allein die Beschreibung der letzten Stufe), PC ⚠️
+(`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen, Secret-Scan ohne Treffer), DO ✅. Die anfangs
+fehlende Zeile hatte das Gate „Check COMPLIANCE-TABLE.md updated“ (`ci.yml:105–117`) auf FAILURE und
+PR #375 auf `BLOCKED` gehalten; das Gate ist seit `494b3e3` grün, der PR bleibt mangels Review blockiert.
+**Korrektur der Zeitstempel:** die Rundenangaben 4 bis 8 waren der Uhr vorausgeschrieben (Dokument 22:20
+gegen Commit 20:56) und tragen jetzt die Commit-Zeit. **Kein** Merge, **kein** Rollout.
+
 ## [Unreleased] — 2026-11-18 14:35
 
 ### docs(reconcile): COMPLIANCE-Status-Zellen #372 und #373 gezogen (2026-11-18 14:35)

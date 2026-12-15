@@ -133,7 +133,7 @@ describe('inbox-api — ADR-005 per-agent-instance routing', () => {
     it('isolates alpha via for_instance=alpha', async () => {
       const res = await ctx.server.inject({
         method: 'GET',
-        url: '/api/inbox?for_instance=alpha',
+        url: '/api/inbox?for_instance=alpha&include_legacy=false',
         remoteAddress: '127.0.0.1',
       });
       expect(res.statusCode).toBe(200);

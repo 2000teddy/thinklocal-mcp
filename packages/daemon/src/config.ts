@@ -205,6 +205,24 @@ export interface DaemonConfig {
     refuse_agent_count: number;
     resource_refresh_interval_ms: number;
   };
+  /**
+   * ADR-005a: Müllsammlung und Archiv der Agenten-Postfächer (Christian, 14.12.2026).
+   * Jede Frist mit `0` abschaltbar. Env: TLMCP_INBOX_<NAME in Großbuchstaben>.
+   */
+  inbox: {
+    /** Flüchtiges Postfach ohne Heartbeat → nach so vielen Stunden aufgelöst (ungelesene Post → Hausbriefkasten). */
+    ephemeral_grace_hours: number;
+    /** Gelesene Post → nach so vielen Tagen ins Archiv. */
+    read_archive_days: number;
+    /** Hausbriefkasten-Post, nach so vielen Tagen noch ungelesen → Archiv. */
+    house_archive_days: number;
+    /** Archivierte Post älter als so viele Tage → monatsweise auf das NAS ausgelagert und aus der DB entfernt. */
+    export_after_days: number;
+    /** Zielordner für den Export; leer = `<AI>/99_Scripts_and_Backups/thinklocal_archiv/<hostname>`, sonst kein Export. */
+    export_dir: string;
+    /** Automatischer Aufräumlauf alle N Minuten; 0 = nur von Hand (`inbox_cleanup`). */
+    cleanup_interval_minutes: number;
+  };
 }
 
 const DEFAULTS: DaemonConfig = {
@@ -277,6 +295,14 @@ const DEFAULTS: DaemonConfig = {
     refuse_agent_count: 0, // deaktiviert per Default (opt-in) — deployment-spezifisch
     resource_refresh_interval_ms: 15_000, // 15 s
   },
+  inbox: {
+    ephemeral_grace_hours: 24,
+    read_archive_days: 30,
+    house_archive_days: 90,
+    export_after_days: 365,
+    export_dir: '',
+    cleanup_interval_minutes: 60,
+  },
 };
 
 function expandHome(p: string): string {
@@ -295,6 +321,8 @@ export function loadConfig(configPath?: string): DaemonConfig {
     tomlHasExplicitLibp2pPort = typeof (parsed as { libp2p?: { listen_port?: unknown } }).libp2p?.listen_port === 'number';
     deepMerge(cfg as unknown as JsonObject, parsed as unknown as JsonObject);
   }
+  // ADR-005a: [inbox] aus daemon.toml prüfen (Christian: Einstellungen gehören in die Konfiguration).
+  validateInboxConfig(cfg.inbox, tomlPath);
 
   // 2. Umgebungsvariablen überschreiben (TLMCP_-Präfix)
   const env = process.env;
@@ -430,6 +458,19 @@ export function loadConfig(configPath?: string): DaemonConfig {
   if (env['TLMCP_CERT_MIGRATE_LEGACY_IDENTITY']) {
     cfg.cert.migrate_legacy_identity = env['TLMCP_CERT_MIGRATE_LEGACY_IDENTITY'] === '1';
   }
+
+  // ADR-005a: Postfach-Müllsammlung (0 = Schritt aus).
+  for (const key of [
+    'ephemeral_grace_hours',
+    'read_archive_days',
+    'house_archive_days',
+    'export_after_days',
+    'cleanup_interval_minutes',
+  ] as const) {
+    const envName = `TLMCP_INBOX_${key.toUpperCase()}`;
+    if (env[envName]) cfg.inbox[key] = readNonNegativeInt(envName, cfg.inbox[key]);
+  }
+  if (env['TLMCP_INBOX_EXPORT_DIR']) cfg.inbox.export_dir = expandHome(env['TLMCP_INBOX_EXPORT_DIR']);
 
   // T2.4: place-or-refuse.
   if (env['TLMCP_PLACE_REFUSE_RAM_PERCENT']) {
@@ -590,6 +631,26 @@ function readPositiveInt(envName: string, fallback: number): number {
 /**
  * ADR-030 (T1.3): wie readPositiveInt, erlaubt aber `0` (= Retention deaktiviert).
  */
+/** ADR-005a: `[inbox]`-Werte aus der TOML-Datei müssen Ganzzahlen ≥ 0 sein, `export_dir` ein Text. */
+function validateInboxConfig(inbox: DaemonConfig['inbox'], source: string): void {
+  for (const key of [
+    'ephemeral_grace_hours',
+    'read_archive_days',
+    'house_archive_days',
+    'export_after_days',
+    'cleanup_interval_minutes',
+  ] as const) {
+    const v: unknown = inbox[key];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+      throw new Error(`Ungültige Konfiguration [inbox].${key} in ${source}: ${JSON.stringify(v)} (erwartet: Ganzzahl ≥ 0)`);
+    }
+  }
+  if (typeof inbox.export_dir !== 'string') {
+    throw new Error(`Ungültige Konfiguration [inbox].export_dir in ${source}: erwartet Text`);
+  }
+  inbox.export_dir = expandHome(inbox.export_dir);
+}
+
 function readNonNegativeInt(envName: string, fallback: number): number {
   const raw = process.env[envName];
   if (raw == null) return fallback;

@@ -67,6 +67,13 @@ export interface AgentMessagePayload {
   in_reply_to?: string;
   /** ISO 8601 timestamp when the sender created this message */
   sent_at: string;
+  /**
+   * ADR-005a: Postfachname des sendenden Agenten auf dem Absenderknoten (`codex`,
+   * `claude-code`, …), damit Antworten im richtigen Postfach landen. Vom sendenden
+   * Daemon signiert, aber NICHT zertifikatsbestätigt (Anwendungs-Routing). Optional —
+   * ältere Peers ignorieren das Feld.
+   */
+  from_mailbox?: string;
 }
 
 export interface AgentMessageAckPayload {

@@ -1,6 +1,6 @@
 # ADR-005: Per-Agent-Inbox (statt Per-Daemon)
 
-**Status:** Accepted, Phase 1 Implemented (2026-04-09)
+**Status:** Accepted, Phase 1 Implemented (2026-04-09) — **geändert durch [ADR-005a](ADR-005a-postfaecher-je-agent-feste-namen.md) (14.12.2026): feste Postfachnamen statt UUIDv4, Hausbriefkasten statt striktem NULL-Filter**
 **Datum:** 2026-04-08
 **Autor:** Claude Code (basierend auf Christians Peer-vs-Agent-Klarstellung)
 **Verwandt:** ADR-004 (Cron-Heartbeat), PR #79 (Messaging), PR #80 (Loopback), PR #83 (Loopback-Spoofing-Finding)
