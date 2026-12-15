@@ -97,11 +97,17 @@ Merge von `main` mit PR #376 und die wiederhergestellte Compliance-Zeile): **Cod
 0/0/0/0**; Doku CHANGES REQUESTED 1/4/4/1, zusammen zehn Befunde — **alle zehn trafen meine eigene Arbeit**, darunter
 als HIGH, dass der Merge die Statuszelle #374 auf `(offen, base=main)` zurückgesetzt hatte, während Zeile
 #375 unverändert behauptete, sie gezogen zu haben. Alle eingearbeitet; Einzelheiten in `changes/`.
-**Compliance** (Stand 2026-12-15 06:09, auf den Kopf `0f67830` gezogen): `COMPLIANCE-TABLE.md` Zeile #375 —
+**Runde 10 und 11** (zwei Bestätigungsstufen über die Doku-Nacharbeit selbst, kein Code): CHANGES
+REQUESTED 0/1/2/2 und 0/1/1/1 — darunter ein eigener Rechenfehler (`1+4+4+1` sind zehn Befunde, nicht
+neun, an vier Stellen behauptet), ein in der Zeile #375 stehengebliebener Widerspruch und drei
+Buchführungsfehler der Nacharbeit. Alle eingearbeitet. Die Beschreibung der letzten Stufe ist
+notwendigerweise ungeprüft und wird nicht als geprüft ausgegeben.
+**Compliance** (Stand 2026-12-15 06:19, auf den Kopf `3ebcf1d` gezogen): `COMPLIANCE-TABLE.md` Zeile #375 —
 CO ⚠️ (`pal:consensus` PATH-gesperrt, Ersatz: ADR-005a, begleitend zum Code entstanden), CG n/a, TS ✅
-(158 Dateien / 2303 Tests lokal und in CI grün, `tsc --noEmit` sauber), **CR ⏳** (neun Runden gelaufen;
+(158 Dateien / 2303 Tests lokal und in CI grün, `tsc --noEmit` sauber), **CR ⏳** (elf Runden gelaufen;
 Code APPROVE in Runde 7, Nacharbeit APPROVE in Runde 8, Zuwachs und Merge-Integration APPROVE in Runde 9 —
-jede Runde fand noch etwas; gegengelesen ist auch Runde 9, offen ist allein deren Doku-Nacharbeit), PC ⚠️
+jede Runde fand noch etwas; die Doku-Nacharbeit ist in den Runden 10 und 11 gegengelesen, offen ist
+allein die Beschreibung der letzten Stufe), PC ⚠️
 (`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen, Secret-Scan ohne Treffer), DO ✅. Die anfangs
 fehlende Zeile hatte das Gate „Check COMPLIANCE-TABLE.md updated“ (`ci.yml:105–117`) auf FAILURE und
 PR #375 auf `BLOCKED` gehalten; das Gate ist seit `494b3e3` grün, der PR bleibt mangels Review blockiert.

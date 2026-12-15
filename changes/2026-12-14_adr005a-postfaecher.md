@@ -378,20 +378,42 @@ nicht als geprüft ausgegeben. Kein Merge — Christians Entscheidung.
 
 ## CR-Nacharbeit (Runde 10 — Bestätigungslauf über die Doku-Nacharbeit der Runde 9, 2026-12-15 06:15 MEZ)
 
-**CHANGES REQUESTED — HIGH 0 / MEDIUM 1 / LOW 2 / NIT 2.** Der Reviewer hat neun der zehn Runde-9-Befunde
-als sachlich behoben bestätigt (Statuszellen #374 und #376, je elf Pipes, beide Reihenfolgen, MD022,
-Messwerte, „Stand dieser Zeile", „drei Teile", Footer, Commit-Zeiten R1–R8 exakt) und fünf neue Punkte
-gefunden — drei davon hat die Nacharbeit selbst eingeführt.
+**CHANGES REQUESTED — HIGH 0 / MEDIUM 1 / LOW 2 / NIT 2, zusammen fünf Punkte.** Der Reviewer hat neun der
+zehn Runde-9-Befunde als sachlich behoben bestätigt (Statuszellen #374 und #376, je elf Pipes, beide
+Reihenfolgen, MD022, Messwerte, „Stand dieser Zeile", „drei Teile", Footer, Commit-Zeiten R1–R8 exakt).
+Der MEDIUM ist **kein** neuer Punkt, sondern der Rest des zehnten Runde-9-Befundes, der nur an einer
+Stelle nicht behoben war; die übrigen vier hat die Nacharbeit selbst eingeführt. Die Tabelle unten hat
+sechs Zeilen, weil der eine LOW zur Befundsumme in zwei Behebungen zerfällt — **LOW 1a** und **LOW 1b**
+sind zusammen ein Befund.
 
 | Befund | Behebung |
 |---|---|
 | **MEDIUM** Der Runde-9-Befund „nur Kosmetik" blieb an einer Stelle der Zeile #375 stehen: der Absatz zu Runde 8 sagte weiter im Präsens „Offen ist nur noch ein Lauf über diese letzte Kosmetik-Nacharbeit" — zwei Sätze später erklärt dieselbe Zeile genau diese Formulierung für falsch | Absatz auf den Stand nach Runde 8 umgestellt, mit Zeiger auf Runde 9 |
-| **LOW** Falsche Befundsumme: `1 + 4 + 4 + 1` sind **zehn**, nicht neun — die Zahl „neun" stand in `CHANGES.md`, in der Zeile #375, im Footer und in diesem Dokument | an allen vier Stellen auf zehn korrigiert |
-| **LOW** Der Footer schrieb die zehn Befunde allein der Zeile #375 zu, obwohl mehrere `CHANGES.md`, `changes/`, die Zellen #374/#376 und den Footer selbst betrafen | Geltungsbereich im Footer benannt |
-| **LOW** `CHANGES.md` sagte „der Doku-Teil der Runde 9 ist noch nicht gegengelesen" — gegengelesen **wurde** er (1/4/4/1), ungeprüft ist erst dessen Nacharbeit | umformuliert |
+| **LOW 1a** Falsche Befundsumme: `1 + 4 + 4 + 1` sind **zehn**, nicht neun — die Zahl „neun" stand in `CHANGES.md`, in der Zeile #375, im Footer und in diesem Dokument | an allen vier Stellen auf zehn korrigiert |
+| **LOW 1b** Der Footer schrieb die zehn Befunde allein der Zeile #375 zu, obwohl mehrere `CHANGES.md`, `changes/`, die Zellen #374/#376 und den Footer selbst betrafen | Geltungsbereich im Footer benannt |
+| **LOW 2** `CHANGES.md` sagte „der Doku-Teil der Runde 9 ist noch nicht gegengelesen" — gegengelesen **wurde** er (1/4/4/1), ungeprüft ist erst dessen Nacharbeit | umformuliert |
 | **NIT** `22:20 − 20:56` sind 84 Minuten, nicht 85 | korrigiert |
 | **NIT** Zwischenüberschrift „**Eine** Zelle über den wörtlichen Auftrag hinaus", obwohl derselbe Absatz jetzt zwei Zellen zieht | „Zwei Zellen" |
 
 **Stand:** Code APPROVE (Runde 7), Nacharbeit APPROVE (Runde 8), Zuwachs und Merge-Integration APPROVE
 (Runde 9, Teil 1). Die Doku-Befunde der Runden 9 und 10 sind eingearbeitet; dieser Nachtrag selbst ist
 ungeprüft und wird nicht als geprüft ausgegeben. Kein Merge — Christians Entscheidung.
+
+## CR-Nacharbeit (Runde 11 — zweiter Bestätigungslauf, 2026-12-15 06:19 MEZ)
+
+**CHANGES REQUESTED — HIGH 0 / MEDIUM 1 / LOW 1 / NIT 1.** Alle fünf Runde-10-Punkte als behoben bestätigt,
+Hausform geprüft (elf Pipes, Statuszelle weiter `(offen, base=main)`, kein Diff unter `packages/`). Die drei
+neuen Punkte sind Buchführungsfehler der Nacharbeit, kein Code:
+
+| Befund | Behebung |
+|---|---|
+| **MEDIUM** Runde 10 war nur in diesem Dokument und im Footer nachgetragen: Zeile #375 und `CHANGES.md` standen weiter auf „neun Runden", „Runden 1 bis 9" und „ungeprüft ist allein die Doku-Nacharbeit der Runde 9" — fünf Zeilen unter einem Footer, der Runde 10 schon auswies; zudem verschwieg der Footer, dass Runde 10 CHANGES REQUESTED war | Zeile #375 und `CHANGES.md` auf elf Runden gezogen, Footer nennt die Urteile beider Bestätigungsstufen |
+| **LOW** Der Kopf der Runde-10-Tabelle nannte `0/1/2/2` und „fünf neue Punkte", die Tabelle darunter hatte sechs Zeilen mit drei LOW; außerdem war der MEDIUM kein neuer Punkt, sondern der Rest des zehnten Runde-9-Befundes | Zeilen als `LOW 1a`/`LOW 1b` gekennzeichnet, Herkunft des MEDIUM benannt |
+| **NIT** Der Footer zählte den eigenen Geltungsbereich nicht mit auf, obwohl dieses Dokument die Korrektur genau damit begründet | Footer nennt sich selbst mit |
+
+**Warum hier Schluss ist, und was das offen lässt:** Der Code dieses PRs hat APPROVE aus Runde 7, die
+Nacharbeit aus Runde 8, Zuwachs und Merge-Integration aus Runde 9 Teil 1. Die Runden 10 und 11 haben
+ausschließlich Beschreibungen von Beschreibungen geprüft, mit abnehmendem Ertrag (fünf, dann drei Punkte,
+alle ohne Wirkung auf Verhalten, Tests oder Gates). Die Beschreibung dieser letzten Stufe ist
+notwendigerweise ungeprüft — das gilt für jede letzte Stufe und wird hier nicht als geprüft ausgegeben.
+Kein Merge — Christians Entscheidung.
