@@ -94,14 +94,14 @@ einen dritten Fall über einen `exists`-Haken in `CleanupDeps` (per Mutation gep
 genau dieser Test wird rot). Dazu drei Doku-Angleichungen. Tests: 2280 grün (40 Regressionstests).
 **Runde 9** (Lauf über den Zuwachs seit dem letzten echten Review, `153fd84..0f67830` — Runde-8-Nacharbeit,
 Merge von `main` mit PR #376 und die wiederhergestellte Compliance-Zeile): **Code und Integration APPROVE
-0/0/0/0**; Doku CHANGES REQUESTED 1/4/4/1 — **alle neun Doku-Befunde trafen meine eigene Arbeit**, darunter
+0/0/0/0**; Doku CHANGES REQUESTED 1/4/4/1, zusammen zehn Befunde — **alle zehn trafen meine eigene Arbeit**, darunter
 als HIGH, dass der Merge die Statuszelle #374 auf `(offen, base=main)` zurückgesetzt hatte, während Zeile
 #375 unverändert behauptete, sie gezogen zu haben. Alle eingearbeitet; Einzelheiten in `changes/`.
 **Compliance** (Stand 2026-12-15 06:09, auf den Kopf `0f67830` gezogen): `COMPLIANCE-TABLE.md` Zeile #375 —
 CO ⚠️ (`pal:consensus` PATH-gesperrt, Ersatz: ADR-005a, begleitend zum Code entstanden), CG n/a, TS ✅
 (158 Dateien / 2303 Tests lokal und in CI grün, `tsc --noEmit` sauber), **CR ⏳** (neun Runden gelaufen;
 Code APPROVE in Runde 7, Nacharbeit APPROVE in Runde 8, Zuwachs und Merge-Integration APPROVE in Runde 9 —
-jede Runde fand noch etwas, der Doku-Teil der Runde 9 ist noch nicht gegengelesen), PC ⚠️
+jede Runde fand noch etwas; gegengelesen ist auch Runde 9, offen ist allein deren Doku-Nacharbeit), PC ⚠️
 (`pal:precommit` PATH-gesperrt, Ersatz: Diff gelesen, Secret-Scan ohne Treffer), DO ✅. Die anfangs
 fehlende Zeile hatte das Gate „Check COMPLIANCE-TABLE.md updated“ (`ci.yml:105–117`) auf FAILURE und
 PR #375 auf `BLOCKED` gehalten; das Gate ist seit `494b3e3` grün, der PR bleibt mangels Review blockiert.

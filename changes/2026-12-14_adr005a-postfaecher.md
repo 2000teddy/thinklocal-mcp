@@ -343,8 +343,8 @@ Monate, Ausfall ab dem dritten `exists`-Aufruf); die #376-Integration ist orthog
 (keine doppelten Symbole, keine Konfliktreste, Default-Parameter halten `createKeychainStore` kompatibel,
 `keychain.test.ts` arbeitet nur mit Dependency Injection, keine Testkollision).
 
-**Teil 2 (Doku und Compliance): CHANGES REQUESTED — HIGH 1 / MEDIUM 4 / LOW 4 / NIT 1.** **Alle neun
-Befunde trafen meine eigene Doku-Arbeit, keiner den Code.**
+**Teil 2 (Doku und Compliance): CHANGES REQUESTED — HIGH 1 / MEDIUM 4 / LOW 4 / NIT 1, zusammen zehn
+Befunde.** **Alle zehn trafen meine eigene Doku-Arbeit, keiner den Code.**
 
 | Befund | Behebung |
 |---|---|
@@ -364,7 +364,7 @@ unabhängig bestätigt): die zurückgesetzte Zelle #374 und die invertierte Reih
 nicht als eigene Leistung, sondern weil beide durch meine eigene Merge-Auflösung entstanden sind.
 
 **Eine Korrektur ohne Review-Befund, von mir offengelegt:** die Rundenzeitstempel in diesem Dokument und in
-`CHANGES.md` waren der Uhr vorausgeschrieben statt gemessen — Runde 4 bis 8 lagen 14 bis 85 Minuten zu spät
+`CHANGES.md` waren der Uhr vorausgeschrieben statt gemessen — Runde 4 bis 8 lagen 14 bis 84 Minuten zu spät
 (Dokument 22:20 gegen Commit 20:56). Alle acht Kopfzeilen tragen jetzt die Commit-Zeit aus
 `git log --date=format:%H:%M`. Das verstößt gegen die Hausregel „Zeit per `date`, nicht geschätzt“ und ist
 deshalb hier benannt statt still korrigiert.
@@ -375,3 +375,23 @@ CI-Daemon-Job **158 Dateien / 2303 Tests**, lokal identisch, `tsc --noEmit` Exit
 **Stand:** Code APPROVE (Runde 7), Nacharbeit APPROVE (Runde 8), Zuwachs und Integration APPROVE (Runde 9,
 Teil 1). Die Doku-Befunde der Runde 9 sind eingearbeitet; dieser Nachtrag selbst ist ungeprüft und wird
 nicht als geprüft ausgegeben. Kein Merge — Christians Entscheidung.
+
+## CR-Nacharbeit (Runde 10 — Bestätigungslauf über die Doku-Nacharbeit der Runde 9, 2026-12-15 06:15 MEZ)
+
+**CHANGES REQUESTED — HIGH 0 / MEDIUM 1 / LOW 2 / NIT 2.** Der Reviewer hat neun der zehn Runde-9-Befunde
+als sachlich behoben bestätigt (Statuszellen #374 und #376, je elf Pipes, beide Reihenfolgen, MD022,
+Messwerte, „Stand dieser Zeile", „drei Teile", Footer, Commit-Zeiten R1–R8 exakt) und fünf neue Punkte
+gefunden — drei davon hat die Nacharbeit selbst eingeführt.
+
+| Befund | Behebung |
+|---|---|
+| **MEDIUM** Der Runde-9-Befund „nur Kosmetik" blieb an einer Stelle der Zeile #375 stehen: der Absatz zu Runde 8 sagte weiter im Präsens „Offen ist nur noch ein Lauf über diese letzte Kosmetik-Nacharbeit" — zwei Sätze später erklärt dieselbe Zeile genau diese Formulierung für falsch | Absatz auf den Stand nach Runde 8 umgestellt, mit Zeiger auf Runde 9 |
+| **LOW** Falsche Befundsumme: `1 + 4 + 4 + 1` sind **zehn**, nicht neun — die Zahl „neun" stand in `CHANGES.md`, in der Zeile #375, im Footer und in diesem Dokument | an allen vier Stellen auf zehn korrigiert |
+| **LOW** Der Footer schrieb die zehn Befunde allein der Zeile #375 zu, obwohl mehrere `CHANGES.md`, `changes/`, die Zellen #374/#376 und den Footer selbst betrafen | Geltungsbereich im Footer benannt |
+| **LOW** `CHANGES.md` sagte „der Doku-Teil der Runde 9 ist noch nicht gegengelesen" — gegengelesen **wurde** er (1/4/4/1), ungeprüft ist erst dessen Nacharbeit | umformuliert |
+| **NIT** `22:20 − 20:56` sind 84 Minuten, nicht 85 | korrigiert |
+| **NIT** Zwischenüberschrift „**Eine** Zelle über den wörtlichen Auftrag hinaus", obwohl derselbe Absatz jetzt zwei Zellen zieht | „Zwei Zellen" |
+
+**Stand:** Code APPROVE (Runde 7), Nacharbeit APPROVE (Runde 8), Zuwachs und Merge-Integration APPROVE
+(Runde 9, Teil 1). Die Doku-Befunde der Runden 9 und 10 sind eingearbeitet; dieser Nachtrag selbst ist
+ungeprüft und wird nicht als geprüft ausgegeben. Kein Merge — Christians Entscheidung.
